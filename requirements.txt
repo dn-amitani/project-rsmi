@@ -1,0 +1,10 @@
+# CPU 専用の PyTorch を取得するためのインデックス（GPU 用の巨大なホイールを避ける）
+--extra-index-url https://download.pytorch.org/whl/cpu
+ 
+numpy>=1.24
+torch>=2.0
+matplotlib>=3.7
+ 
+# 図中の日本語表示用（任意）。Python 3.12 以降では distutils の代わりに setuptools が必要
+japanize-matplotlib
+setuptools
