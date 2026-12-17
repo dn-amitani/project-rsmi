@@ -67,3 +67,5 @@ if __name__ == "__main__":
             I = mutual_info_HE(10 * np.array(lam, float), P_VE, V)
             print(f"  手動 {name}: I(H:E) = {I:.5f}")
         print()
+
+# %%
