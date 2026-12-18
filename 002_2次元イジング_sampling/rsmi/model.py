@@ -1,0 +1,87 @@
+"""粗視化写像 Λ（CoarseGrainer）と InfoNCE 用の critic。"""
+
+from __future__ import annotations
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+
+# =============================================================================
+# 難しさ③：h が離散 → Gumbel-sigmoid による連続緩和（粗視化写像 Λ）
+# =============================================================================
+class CoarseGrainer(nn.Module):
+    """
+    V 上の線形フィルタ λ を使って、ブロック v から 1 個の粗視化スピン h = ±1 を作る。
+
+        P(h = +1 | v) = sigmoid(λ · v)
+
+    学習時は Gumbel-sigmoid（Binary Concrete）で連続緩和し、微分できるようにする。
+    """
+
+    def __init__(self, n_v: int, init_weights=None, init_scale: float = 0.5):
+        super().__init__()
+        if init_weights is None:
+            init = init_scale * torch.randn(n_v)
+        else:
+            init = torch.as_tensor(init_weights, dtype=torch.float32).clone()
+        self.filter_weights = nn.Parameter(init)  # λ
+
+    def logits(self, v: torch.Tensor) -> torch.Tensor:
+        return v @ self.filter_weights  # (batch,)
+
+    def sample_relaxed(self, v: torch.Tensor, temperature: float) -> torch.Tensor:
+        """学習用：連続緩和した h ∈ (-1, 1) を返す。temperature → 0 で ±1 に近づく。"""
+        u = torch.rand(v.shape[0], device=v.device).clamp(1e-6, 1 - 1e-6)
+        logistic_noise = torch.log(u) - torch.log1p(-u)  # Gumbel 2 個の差と同じ分布
+        prob_up = torch.sigmoid((self.logits(v) + logistic_noise) / temperature)
+        h = 2.0 * prob_up - 1.0  # (0, 1) → (-1, 1)
+        return h.unsqueeze(1)    # (batch, 1)
+
+    @torch.no_grad()
+    def sample_hard(self, v: torch.Tensor) -> torch.Tensor:
+        """評価用：P(h|v) から離散的な h = ±1 をサンプルする。"""
+        prob_up = torch.sigmoid(self.logits(v))
+        is_up = (torch.rand_like(prob_up) < prob_up).float()
+        h = 2.0 * is_up - 1.0
+        return h.unsqueeze(1)  # (batch, 1)
+
+
+# =============================================================================
+# 難しさ②：I が直接測れない → InfoNCE（N 択クイズ）
+# =============================================================================
+def make_mlp(n_in: int, n_hidden: int, n_out: int, depth: int = 2) -> nn.Sequential:
+    """全結合 + ReLU を depth 回重ね、最後に線形層を付けた MLP。"""
+    layers = []
+    width = n_in
+    for _ in range(depth):
+        layers.append(nn.Linear(width, n_hidden))
+        layers.append(nn.ReLU())
+        width = n_hidden
+    layers.append(nn.Linear(width, n_out))
+    return nn.Sequential(*layers)
+
+
+class SeparableCritic(nn.Module):
+    """
+    分離型 critic：f(h, e) = u(h) · w(e)
+
+    h と e を別々のネットワークでベクトルに埋め込み、内積を点数にする。
+    バッチ全体の点数行列 S[i, j] = f(h_i, e_j) は行列積 1 回で計算できる。
+    """
+
+    def __init__(self, n_h: int, n_e: int, embed_dim: int = 16,
+                 hidden_h: int = 32, hidden_e: int = 128):
+        super().__init__()
+        self.embed_h = make_mlp(n_h, hidden_h, embed_dim)
+        self.embed_e = make_mlp(n_e, hidden_e, embed_dim)
+
+    def forward(self, h: torch.Tensor, e: torch.Tensor) -> torch.Tensor:
+        return self.embed_h(h) @ self.embed_e(e).T  # (batch, batch)
+
+
+def align_sign(weights: np.ndarray) -> np.ndarray:
+    """h → -h の対称性があるので、成分の和が正になるように符号をそろえる（表示用）。"""
+    total = weights.sum()
+    sign = np.sign(total) if total != 0 else 1.0
+    return weights * sign
