@@ -11,6 +11,8 @@ RSMI-NE チュートリアル：2次元イジング模型で「最適な粗視�
           難しさ③ h が離散で微分できない    → Gumbel-sigmoid で連続緩和
   STEP 3  難しさ④ 下界ならではの限界        → 他のフィルタと I_NCE を比較
   STEP 4  解析：学習したフィルタを「くりこみ変換」として繰り返し適用する
+          粗視化後の配位を最近接イジング模型 βH' = -K' Σ s_i s_j で近似し、
+          実効結合 K の流れ（K → K' の RG 写像と固定点）をプロットする（fig6）
 
 記号と変数名の対応
   V（注目ブロック）, B（バッファ）, E（環境）, λ → filter_weights, H（粗視化スピン）
@@ -39,6 +41,7 @@ from rsmi.experiment import (
     step4_rg_analysis,
 )
 from rsmi.plots import (
+    plot_coupling_flow,
     plot_critical_correlation,
     plot_filter_comparison,
     plot_rg_flow,
@@ -59,6 +62,10 @@ How to read the results
           T=Tc stays (approximately) invariant: the critical fixed point.
 * fig5: at Tc the coarse-grained correlation functions line up on one power law
         G ~ r^(-1/4): the system looks the same at every scale.
+* fig6: each coarse-grained ensemble is fitted by an NN Ising model beta*H' = -K' sum s_i s_j
+        (pseudo-likelihood). K flows to infinity (ordered fixed point) for T<Tc, to 0
+        (disordered fixed point) for T>Tc, and stays near K_c (unstable critical fixed point)
+        for T=Tc. In the K -> K' map, fixed points lie on the diagonal K' = K.
 """
 
 
@@ -113,6 +120,7 @@ def main() -> None:
     n_levels = settings.rg_n_steps + 1  # 粗視化前（step 0）を含む
     plot_rg_snapshots(flows, temperature_ratios, n_levels, args.outdir)
     plot_rg_flow(flows, temperature_ratios, n_levels, args.outdir)
+    plot_coupling_flow(flows, temperature_ratios, n_levels, args.outdir)
     plot_critical_correlation(flows[1.00], block_size, settings.rg_lattice_size, args.outdir)
 
     print(f"\nDone. Figures saved in ./{args.outdir}/")
