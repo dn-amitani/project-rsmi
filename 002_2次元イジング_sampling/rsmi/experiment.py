@@ -11,7 +11,7 @@ from .config import BETA_C, LOG2, Settings
 from .dataset import WindowGeometry, extract_v_e_pairs
 from .ising import generate_configs
 from .model import align_sign
-from .rg import mean_abs_magnetization, nearest_neighbor_correlation, run_rg_flow
+from .rg import estimate_coupling, mean_abs_magnetization, nearest_neighbor_correlation, run_rg_flow
 from .training import evaluate_infonce, train_rsmi
 
 
@@ -120,4 +120,9 @@ def step4_rg_analysis(learned_weights, block_size: int, temperature_ratios,
     for t_ratio in temperature_ratios:
         nn_corrs = [nearest_neighbor_correlation(c) for c in flows[t_ratio]]
         print(f"    T/Tc={t_ratio:.2f}: " + "  ".join(f"{x:.3f}" for x in nn_corrs))
+
+    print(f"  Effective coupling K along the RG flow (K_c = {BETA_C:.4f}):")
+    for t_ratio in temperature_ratios:
+        ks = [estimate_coupling(c) for c in flows[t_ratio]]
+        print(f"    T/Tc={t_ratio:.2f}: " + "  ".join(f"{x:.3f}" for x in ks))
     return flows

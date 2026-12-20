@@ -7,9 +7,14 @@ import os
 import matplotlib.pyplot as plt
 import numpy as np
 
-from .config import LOG2
+from .config import BETA_C, LOG2
 from .model import align_sign
-from .rg import correlation_function, mean_abs_magnetization, nearest_neighbor_correlation
+from .rg import (
+    correlation_function,
+    estimate_coupling,
+    mean_abs_magnetization,
+    nearest_neighbor_correlation,
+)
 from .training import TrainingHistory
 
 
@@ -128,6 +133,56 @@ def plot_rg_flow(flows, temperature_ratios, n_levels: int, outdir: str) -> None:
         ax.set_ylim(-0.05, 1.05)
         ax.legend(fontsize=8)
     save_figure(fig, outdir, "fig4_rg_flow.png")
+
+
+def plot_coupling_flow(flows, temperature_ratios, n_levels: int, outdir: str,
+                       k_max: float = 2.0) -> None:
+    """
+    図 6：実効結合 K の繰り込み群フロー。
+
+    各 RG ステップの配位を最近接イジング模型 βH' = -K' Σ s_i s_j で近似し、K' を推定する。
+    (左) K の RG ステップ依存性、(右) RG 写像 K → K'（対角線との交点が固定点）。
+    """
+    fig, (ax_steps, ax_map) = plt.subplots(1, 2, figsize=(12, 4.6))
+    cmap = plt.get_cmap("coolwarm")
+    levels = np.arange(n_levels)
+
+    all_k = []
+    for j, t_ratio in enumerate(temperature_ratios):
+        ks = np.array([estimate_coupling(c, k_max=k_max) for c in flows[t_ratio]])
+        all_k.append(ks)
+        color = cmap(j / max(1, len(temperature_ratios) - 1))
+        label = f"T/Tc={t_ratio:.2f} (K0={BETA_C / t_ratio:.3f})"
+        ax_steps.plot(levels, ks, "o-", color=color, label=label)
+
+        # 右図：K_n → K_{n+1} をコブウェブ図で結ぶ
+        ax_map.plot(ks[:-1], ks[1:], "o", color=color, label=label)
+        for k_now, k_next in zip(ks[:-1], ks[1:]):
+            ax_map.annotate("", xy=(k_next, k_next), xytext=(k_now, k_now),
+                            arrowprops=dict(arrowstyle="->", color=color, lw=1.0, alpha=0.6))
+            ax_map.plot([k_now, k_now, k_next], [k_now, k_next, k_next],
+                        ":", color=color, lw=0.8)
+
+    ax_steps.axhline(BETA_C, ls="--", color="gray", lw=1, label=f"K_c = {BETA_C:.4f}")
+    ax_steps.set_xlabel("RG step")
+    ax_steps.set_ylabel("effective coupling K = beta J")
+    ax_steps.set_title("RG flow of the coupling K")
+    ax_steps.set_xticks(levels)
+
+    k_upper = min(k_max, max(float(np.max(all_k)), BETA_C) * 1.1)
+    diag = np.array([0.0, k_upper])
+    ax_map.plot(diag, diag, "k-", lw=0.8, label="K' = K")
+    ax_map.axvline(BETA_C, ls="--", color="gray", lw=1)
+    ax_map.axhline(BETA_C, ls="--", color="gray", lw=1)
+    ax_map.set_xlabel("K (before coarse-graining)")
+    ax_map.set_ylabel("K' (after coarse-graining)")
+    ax_map.set_title("RG map K -> K'  (fixed points on the diagonal)")
+
+    for ax in (ax_steps, ax_map):
+        ax.set_ylim(-0.02, k_upper)
+        ax.legend(fontsize=7)
+    ax_map.set_xlim(-0.02, k_upper)
+    save_figure(fig, outdir, "fig6_coupling_flow.png")
 
 
 def plot_critical_correlation(critical_flow, block_size: int, lattice_size: int, outdir: str) -> None:

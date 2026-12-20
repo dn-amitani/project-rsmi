@@ -51,6 +51,41 @@ def nearest_neighbor_correlation(configs: np.ndarray) -> float:
     return 0.5 * (corr_x + corr_y)
 
 
+def estimate_coupling(configs: np.ndarray, k_max: float = 2.0, n_iter: int = 60) -> float:
+    """
+    配位を最近接イジング模型 βH = -K Σ_<ij> s_i s_j で近似したときの実効結合 K を、
+    擬似尤度（各スピンの条件付き確率の積）の最大化で推定する。
+
+        P(s_i | 近傍) = exp(K s_i h_i) / (2 cosh(K h_i)),   h_i = 4 近傍スピンの和
+
+    対数擬似尤度の K 微分 ⟨s_i h_i⟩ - ⟨|h_i| tanh(K |h_i|)⟩ は K について単調減少なので、
+    二分法でゼロ点を求める。全スピンがそろった配位では K → ∞ になるので k_max で打ち切る。
+    """
+    s = configs.astype(np.float32)
+    h = (np.roll(s, 1, axis=1) + np.roll(s, -1, axis=1)
+         + np.roll(s, 1, axis=2) + np.roll(s, -1, axis=2))
+    mean_sh = float(np.mean(s * h))
+    abs_h = np.abs(h)
+    p2 = float(np.mean(abs_h == 2))
+    p4 = float(np.mean(abs_h == 4))
+
+    def gradient(k: float) -> float:
+        return mean_sh - 2 * p2 * np.tanh(2 * k) - 4 * p4 * np.tanh(4 * k)
+
+    lo, hi = -k_max, k_max
+    if gradient(hi) >= 0:
+        return k_max
+    if gradient(lo) <= 0:
+        return -k_max
+    for _ in range(n_iter):
+        mid = 0.5 * (lo + hi)
+        if gradient(mid) > 0:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
 def mean_abs_magnetization(configs: np.ndarray) -> float:
     """配位ごとの磁化 |m| を、全配位で平均したもの。"""
     magnetization = configs.astype(np.float32).mean(axis=(1, 2))
