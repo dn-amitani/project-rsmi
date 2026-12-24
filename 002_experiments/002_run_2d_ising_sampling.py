@@ -17,11 +17,11 @@ RSMI-NE チュートリアル：2次元イジング模型で「最適な粗視�
 記号と変数名の対応
   V（注目ブロック）, B（バッファ）, E（環境）, λ → filter_weights, H（粗視化スピン）
 
-実行例:
-    python run_rsmi.py            # 標準設定（CPU で数分）
-    python run_rsmi.py --quick    # 動作確認用の軽量設定
-    python run_rsmi.py --show     # 図を画面にも表示
-図は ./rsmi_out/ に PNG で保存されます。
+実行例（002_experiments/ で実行）:
+    python 002_run_2d_ising_sampling.py --outdir 002_out   # 標準設定（CPU で数分）
+    python 002_run_2d_ising_sampling.py --quick            # 動作確認用の軽量設定
+    python 002_run_2d_ising_sampling.py --show             # 図を画面にも表示
+図は --outdir（既定 ./rsmi_out/）に PNG で保存されます。
 """
 
 import argparse

@@ -49,7 +49,7 @@ def extract_v_e_pairs(
     n_windows: int,
     rng: np.random.Generator,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """
+    r"""
     各配位からランダムな位置に窓を取り、(v, e) の組を切り出す。
 
     - B の部分は使わずに捨てる（＝ B についての周辺化）
@@ -86,3 +86,41 @@ def extract_v_e_pairs(
     # 同じ配位から取った窓が同じミニバッチに偏らないようシャッフル
     order = rng.permutation(len(V))
     return V[order], E[order]
+
+
+# =============================================================================
+# 入力前処理（モデルの外で行い、モデルには前処理済みの配列だけを渡す）
+# =============================================================================
+def transform_inputs(x: np.ndarray, kind: str = "linear", scale: float = 1.0) -> np.ndarray:
+    """
+    非負の整数（質量など）を含む入力を変換する。±1 スピンでは "linear" のままでよい。
+
+      linear   : x / scale
+      log1p    : log(1 + x)（重い裾をもつ入力の外れ値を抑える）
+    """
+    if kind == "linear":
+        y = x / scale
+    elif kind == "log1p":
+        y = np.log1p(x)
+    else:
+        raise ValueError(f"unknown transform: {kind}")
+    return np.asarray(y, dtype=np.float32)
+
+
+class FeatureStandardizer:
+    """特徴ごとの標準化 (x - mean) / std。平均・標準偏差は学習データだけから求める。"""
+
+    def __init__(self, eps: float = 1e-6):
+        self.eps = eps
+        self.mean: np.ndarray | None = None
+        self.std: np.ndarray | None = None
+
+    def fit(self, x: np.ndarray) -> "FeatureStandardizer":
+        self.mean = x.mean(axis=0)
+        self.std = x.std(axis=0) + self.eps
+        return self
+
+    def transform(self, x: np.ndarray) -> np.ndarray:
+        if self.mean is None:
+            raise RuntimeError("call fit() before transform()")
+        return ((x - self.mean) / self.std).astype(np.float32)

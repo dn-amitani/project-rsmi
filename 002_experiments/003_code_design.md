@@ -2,7 +2,7 @@
 
 対象論文: D. E. Gökmen, Z. Ringel, S. D. Huber, M. Koch-Janusz,
 "Symmetries and phase diagrams with real-space mutual information neural estimation", arXiv:2103.16887 (2021)
-参照実装: [run_rsmi.py](../002_2次元イジング_sampling/run_rsmi.py) と [rsmi/](../002_2次元イジング_sampling/rsmi/)（2 次元イジング版）
+参照実装: [002_run_2d_ising_sampling.py](002_run_2d_ising_sampling.py) と [rsmi/](rsmi/)（2 次元イジング版。本実験でも `rsmi/` をそのまま拡張・再利用する）
 
 ---
 
@@ -64,32 +64,49 @@ Ref. 44 系の文献は「凝集率 1・チッピング率 w」の規約で臨�
 
 ## 2. 全体アーキテクチャ
 
+002（2 次元イジング）と同じ `002_experiments/` に置き、**共有パッケージ [rsmi/](rsmi/) を拡張して再利用**する（`rsmi_neq/` のような複製パッケージは作らない）。
+
 ```
-003_チッピング凝集_非平衡/
-├── DESIGN.md                ← 本書
-├── run_chipping.py          ← 入口（引数解析・STEP 実行・図保存）。run_rsmi.py と同じ構成
-├── rsmi_neq/
+002_experiments/
+├── 003_code_design.md                  ← 本書
+├── 003_run_chipping_aggregation.py     ← 入口（引数解析・STEP 実行・図保存）。002_run_2d_ising_sampling.py と同じ構成
+├── 002_run_2d_ising_sampling.py        ← 002 の入口（回帰確認に使う。変更しない）
+├── 002_out/                            ← 002 の出力（回帰確認の基準）
+├── 003_out/                            ← 生成物（.gitignore 対象: cache/*.npz, PNG, CSV）
+├── rsmi/
 │   ├── __init__.py
-│   ├── config.py            ← Settings dataclass（QUICK / DEFAULT / PAPER の 3 プリセット）
-│   ├── chipping.py          ← チッピング・凝集模型の MC シミュレータ（numpy, 任意で numba）
-│   ├── dataset.py           ← 1D 窓の幾何 Geometry1D と (v, e) 切り出し、入力前処理
-│   ├── model.py             ← CoarseGrainer / SeparableCritic（002 版を流用・拡張）
-│   ├── training.py          ← InfoNCE 学習・評価（002 版を流用・拡張）
-│   ├── experiment.py        ← STEP 1〜4
-│   └── plots.py             ← Fig.12a/b 相当 + 補助図
-├── tests/
-│   └── test_chipping.py     ← 物理・幾何の最小テスト（§9）
-└── out/                     ← 生成物（.gitignore 対象: *.npz キャッシュ, PNG, CSV）
+│   ├── config.py                ← 【拡張】ChippingSettings と QUICK / DEFAULT / PAPER の 3 プリセットを追加
+│   ├── dataset.py               ← 【拡張】Geometry1D・extract_v_e_pairs_1d を追加
+│   │                               【拡張済】入力前処理 transform_inputs / FeatureStandardizer
+│   ├── model.py                 ← 【拡張済】CoarseGrainer に use_bias / init_bias
+│   ├── training.py              ← 【拡張済】ε スケジュール Eq.(B9)・EMA・バイアス・critic 構造・device
+│   ├── chipping.py              ← 【新規】チッピング・凝集模型の MC シミュレータ（ising.py に相当）
+│   ├── experiment_chipping.py   ← 【新規】003 の STEP 1〜4（experiment.py に相当）
+│   ├── plots_chipping.py        ← 【新規】Fig.12a/b 相当 + 補助図（plots.py に相当）
+│   └── ising.py, rg.py, experiment.py, plots.py   ← 002 専用（変更しない）
+└── tests/
+    └── test_chipping.py         ← 物理・幾何の最小テスト（§9）
 ```
 
-### 2.1 既存実装との関係
-* [model.py](../002_2次元イジング_sampling/rsmi/model.py) の `CoarseGrainer`（Gumbel-sigmoid による二値 h）と `SeparableCritic`（f(h,e)=u(h)·w(e)）、[training.py](../002_2次元イジング_sampling/rsmi/training.py) の `infonce_loss` / `train_rsmi` / `evaluate_infonce` は**系に依存しない**（入力は (サンプル数, n_v) と (サンプル数, n_e) のテンソルのみ）。
-* フォルダ名が日本語＋数字始まりで import しづらいため、**002 から `rsmi_neq/` にコピーし、以下を拡張**する（002 側は変更しない）:
-  1. 粗視化にバイアス項を追加（§6.2）
-  2. Gumbel 温度スケジュールを論文 Eq. (B9) 形式 `ε_t = max(ε_min, ε_max·exp(−r t))` に切替可能にする
-  3. I_NCE の指数移動平均（EMA）を履歴に追加（論文の「maximal RSMI = 移動平均」に対応）
-  4. 入力前処理（§4.3）を `CoarseGrainer` の外で行い、モデルは前処理済みテンソルだけを受け取る
-  5. `device` 引数（cuda があれば使用、なければ CPU）
+### 2.1 既存実装との関係（再利用方針）
+* [model.py](rsmi/model.py) の `CoarseGrainer`（Gumbel-sigmoid による二値 h）と `SeparableCritic`（f(h,e)=u(h)·w(e)）、[training.py](rsmi/training.py) の `infonce_loss` / `train_rsmi` / `evaluate_infonce` は**系に依存しない**（入力は (サンプル数, n_v) と (サンプル数, n_e) のテンソルのみ）。
+* 入口スクリプトと `rsmi/` は同じ `002_experiments/` にあるので `from rsmi.xxx import ...` でそのまま import できる。**コピーせず、元のモジュールに後方互換な引数を追加して拡張**する。
+* 後方互換の約束：**追加引数はすべて既定値で 002 と同じ挙動・同じ乱数消費**にする（例：バイアスは乱数を使わずに 0 で初期化）。
+
+| # | 拡張内容 | 場所 / 引数 | 状態 |
+|---|----------|-------------|------|
+| 1 | 粗視化にバイアス項（§6.2） | `CoarseGrainer(use_bias=False, init_bias=0.0)`, `train_rsmi(use_bias=..., init_bias=...)` | 済 |
+| 2 | Gumbel 温度スケジュール Eq.(B9) `ε_t = max(ε_min, ε_max·exp(−r t))` | `train_rsmi(temperature_schedule="anneal"\|"paper", temperature_start=ε_max, temperature_end=ε_min, temperature_decay_rate=r)`、関数 `gumbel_temperature_paper` | 済 |
+| 3 | I_NCE の指数移動平均（論文の「maximal RSMI = 移動平均」） | `TrainingHistory.i_nce_ema`（`ema_alpha`）、関数 `exponential_moving_average` | 済 |
+| 4 | 入力前処理（§4.3）をモデルの外で行う | `dataset.transform_inputs(kind="linear"\|"log1p", scale)`, `dataset.FeatureStandardizer` | 済 |
+| 5 | `device` 引数（cuda があれば使用、なければ CPU） | `train_rsmi(device=None)`（None なら V と同じ）、`evaluate_infonce` はモデルのデバイスに合わせる | 済 |
+| 6 | critic 構造の切替（論文値 32 ユニット×2, 埋め込み 8） | `train_rsmi(critic_kwargs=dict(embed_dim, hidden_h, hidden_e))` | 済 |
+| 7 | λ の初期化スケール（§4.3） | `train_rsmi(init_scale=0.5)` | 済 |
+| 8 | 1D 窓の幾何と切り出し（§4） | `dataset.Geometry1D`, `dataset.extract_v_e_pairs_1d` | 未 |
+| 9 | 出力 k 次元の粗視化（A3） | `CoarseGrainer(n_h=1)` | 未（A3 実施時） |
+
+* **回帰確認（rsmi/ を変更するたびに必須）**：`002_experiments/` で
+  `python 002_run_2d_ising_sampling.py --outdir /tmp/002_check` を実行し、図 6 枚が [002_out/](002_out/) と**ピクセル単位で一致**すること、ログ（I_NCE・λ・結合定数）が経過秒数以外一致することを確認する（002 は CPU・シード固定で決定論的。拡張 1〜7 の実装後に一致を確認済み）。
 
 ---
 
@@ -114,7 +131,7 @@ def simulate_chipping(
 * **高速化オプション**：`numba` が import できれば `@njit` 版の内側ループ（チェーン×試行の二重ループ）を使う。requirements には「任意」として追記。
   * 参考コスト（numpy 版、事前検証の実測）：L=128, R=64, 1500 スイープ ≈ 11 秒。L=256 では 1 スイープ当たり約 2 倍。numba 版は 1〜2 桁高速を見込む。
 * 初期状態は一様 m_i = ρ。凝縮相では凝縮体形成（粗大化）に時間がかかるので burn-in は w と L に応じて長めに取る（§3.3 で判定）。
-* 生成配位は `out/cache/chipping_L{L}_w{w:.3f}_seed{seed}.npz` にキャッシュ（再実行時に再利用）。
+* 生成配位は `003_out/cache/chipping_L{L}_w{w:.3f}_seed{seed}.npz` にキャッシュ（再実行時に再利用）。
 
 ### 3.3 定常性・相関時間のチェック（ログ出力）
 * 観測量：`p(0)`, `⟨max_i m_i⟩/L`（凝縮体分率）, 2 点相関 C(r)=⟨m_i m_{i+r}⟩−ρ²
@@ -164,12 +181,12 @@ class Geometry1D:
 | V → 粗視化 Λ·v | `v / ρ`（線形のまま） | 論文の結論「最適フィルタ = V 内質量の平均」を Λ の形としてそのまま解釈するため |
 | E → critic | `log1p(m)` を特徴ごとに標準化（学習データの平均・標準偏差） | 凝縮体の巨大値で MLP が飽和・発散するのを防ぐ |
 
-* `--v-transform {linear,log1p}` / `--e-transform {linear,log1p}` で切替可能にし、アブレーション（A4）で結果の頑健性を確認。
-* 粗視化側を linear にしても sigmoid が飽和するだけで数値的には安全。初期化スケールは `init_scale = 0.5 / sqrt(L_V)` 程度に下げる。
+* 変換は `rsmi.dataset.transform_inputs` / `FeatureStandardizer`（標準化の統計量は学習データのみから求める）で行い、`--v-transform {linear,log1p}` / `--e-transform {linear,log1p}` で切替可能にし、アブレーション（A4）で結果の頑健性を確認。
+* 粗視化側を linear にしても sigmoid が飽和するだけで数値的には安全。初期化スケールは `train_rsmi(init_scale=0.5 / sqrt(L_V))` 程度に下げる。
 
 ---
 
-## 5. STEP 3：RSMI-NE 本体（`model.py`, `training.py`）
+## 5. STEP 3：RSMI-NE 本体（`rsmi/model.py`, `rsmi/training.py` を拡張して利用）
 
 ### 5.1 ネットワーク
 ```
@@ -179,7 +196,7 @@ h ──────────[MLP_h: 1→32→32→16, ReLU]─────�
 I_NCE = log K − CrossEntropy(F, diag)
 ```
 * **H は 1 成分の二値**（|H|=1）。根拠：Fig. 12b の最大値 ≈0.58 nats < log 2 = 0.693 nats で、1 ビットに収まる。|H|=2 は感度解析（A3）で確認。
-* critic の埋め込み次元・隠れ層は論文（32 ユニット×2, 埋め込み 8）より大きめの既存設定を既定とする（論文も「結果はアーキテクチャに鈍感」と記述）。`--paper-arch` で論文値に切替。
+* critic の埋め込み次元・隠れ層は論文（32 ユニット×2, 埋め込み 8）より大きめの既存設定を既定とする（論文も「結果はアーキテクチャに鈍感」と記述）。`--paper-arch` で論文値に切替（`train_rsmi(critic_kwargs=dict(embed_dim=8, hidden_h=32, hidden_e=32))`）。
 
 ### 5.2 学習（論文 Alg. 1 / Table I, II に準拠）
 | 項目 | 既定値 | 出典 |
@@ -187,7 +204,7 @@ I_NCE = log K − CrossEntropy(F, diag)
 | 最適化 | Adam、Λ と θ を同時更新 | Sec. II.D |
 | 学習率 | 5e-3（Λ・θ 共通） | Table II（「同じ学習率で効率的」） |
 | バッチ K | 400 | Table II（dimer） |
-| Gumbel 温度 | ε_t = max(0.1, 0.75·exp(−5e-3·t)) | Eq. (B9), Table I |
+| Gumbel 温度 | ε_t = max(0.1, 0.75·exp(−5e-3·t))（`temperature_schedule="paper"`） | Eq. (B9), Table I |
 | エポック数 | 最大 50、収束判定 \|ΔI_epoch\| ≤ 1e-3（EMA 平滑化 α=0.5） | Eq. (B10, B11) |
 | 乱数シード | 各 w で n_seeds=5 本の独立学習 | 「maximal RSMI」= ラン間の最大値 |
 
@@ -195,14 +212,14 @@ I_NCE = log K − CrossEntropy(F, diag)
 * BFGS による仕上げ（Eq. B12）は**任意機能**（`torch.optim.LBFGS` で θ 固定・Λ のみ）。既定 off。
 
 ### 5.3 RSMI の推定値（2 種類を両方記録）
-1. **論文方式**：学習終盤の I_NCE（ソフト h）の指数移動平均（最後の 10% ステップの平均）
+1. **論文方式**：学習終盤の I_NCE（ソフト h）の指数移動平均（`history.i_nce_ema` の最後の 10% ステップの平均）
 2. **保守的方式**：学習済み Λ を固定し、ハード h=±1 で **critic を新規に学習**→テストデータで I_NCE を評価（002 の STEP 3 と同じ `evaluate_infonce`）。平均 ± 標準誤差。
 
 Fig. 12b には (2) の「n_seeds 中の最大値」を主系列、(1) を薄い補助線で示す。
 
 ---
 
-## 6. STEP 4：実験プロトコル（`experiment.py`）
+## 6. STEP 4：実験プロトコル（`rsmi/experiment_chipping.py`）
 
 ```
 for w in w_grid:
@@ -214,7 +231,7 @@ for w in w_grid:
         I_soft  = EMA(hist)
         I_hard  = evaluate_fixed_filter(Λ, V_tr, E_tr, V_te, E_te)
     record(w, best seed の I, Λ, 全シードの分布)
-save CSV: out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard_sem, uniformity(Λ), ...)
+save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard_sem, uniformity(Λ), ...)
 ```
 
 ### 6.1 フィルタの一様性の定量化（G3）
@@ -222,7 +239,7 @@ save CSV: out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard_sem
 
 ### 6.2 バイアス項と対照フィルタ（002 の STEP 3 に相当）
 * 質量は非負なので、バイアス無しの Λ·v では logit が常に一方に偏り、「V の質量が多いか少ないか」という二値化の境界を表現できない。
-  → 粗視化は **`Linear(L_V, 1, bias=True)`** とし（002 版はバイアス無し）、h = sign(Λ·v − c) の閾値 c も学習する。
+  → 粗視化は **`CoarseGrainer(use_bias=True)`**（logit = Λ·v + b）とし（002 は既定の `use_bias=False` のまま）、h = sign(Λ·v − c) の閾値 c = −b も学習する。
 * 各 w で以下の固定フィルタの I(H:E) を同じ手順で評価し、学習フィルタが最良かを確認:
   * 一様平均（mass averaging、閾値は学習データの Σv の中央値）、単一サイト（decimation）、交互符号、ランダム
 
@@ -234,7 +251,7 @@ save CSV: out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard_sem
 |----|------|-----------|
 | A1 | L_B ∈ {2, 4, 8, 16} | 低 w 相の値が L_B にほぼ依存しない（保存則由来, §8）か、転移付近のピークが L_B とともに鋭くなるか |
 | A2 | L_V ∈ {4, 8, 16} | 論文で未記載のパラメータへの依存性を把握 |
-| A3 | \|H\| ∈ {1, 2}（2 成分版は `CoarseGrainer` を出力 k 次元に拡張） | 2 成分にしても I が有意に増えなければ \|H\|=1 が十分 |
+| A3 | \|H\| ∈ {1, 2}（2 成分版は `rsmi/model.py` の `CoarseGrainer` に出力次元 `n_h`（既定 1）を追加して拡張） | 2 成分にしても I が有意に増えなければ \|H\|=1 が十分 |
 | A4 | 入力前処理 linear / log1p | 結論が前処理に依存しないこと |
 | A5 | **E = 残り全部 vs. 有限幅シェル（env_width=16）** | §8 の保存則寄与の切り分け |
 | A6 | L ∈ {128, 256, 512} | 有限サイズ効果、ピーク位置 w*(L) → 1/3 への収束 |
@@ -251,7 +268,7 @@ save CSV: out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard_sem
 
 ---
 
-## 9. テスト（`tests/test_chipping.py`, pytest）
+## 9. テスト（`002_experiments/tests/test_chipping.py`, pytest）
 
 最小限、物理と幾何の正しさだけを確認する:
 1. **質量保存**：任意の w で全スイープ後 Σ m_i = ρL
@@ -261,7 +278,7 @@ save CSV: out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard_sem
 
 ---
 
-## 10. 出力物（`out/`）
+## 10. 出力物（`003_out/`）
 
 | ファイル | 内容 |
 |----------|------|
@@ -278,11 +295,12 @@ save CSV: out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard_sem
 ## 11. CLI と実行時間の目安
 
 ```bash
-python run_chipping.py --quick            # 動作確認（数分）
-python run_chipping.py                    # DEFAULT（CPU で 1〜2 時間程度を想定）
-python run_chipping.py --preset paper     # 論文規模（numba 推奨、数時間）
-python run_chipping.py --ablation A1,A5   # アブレーション指定
-# 共通: --seed, --outdir, --device {cpu,cuda}, --w-grid 0,0.1,0.33,1 --n-seeds 5 --no-cache
+cd 002_experiments
+python 003_run_chipping_aggregation.py --quick            # 動作確認（数分）
+python 003_run_chipping_aggregation.py                    # DEFAULT（CPU で 1〜2 時間程度を想定）
+python 003_run_chipping_aggregation.py --preset paper     # 論文規模（numba 推奨、数時間）
+python 003_run_chipping_aggregation.py --ablation A1,A5   # アブレーション指定
+# 共通: --seed, --outdir（既定 003_out）, --device {cpu,cuda}, --w-grid 0,0.1,0.33,1 --n-seeds 5 --no-cache
 ```
 
 時間配分の見積り（DEFAULT, CPU）：サンプリング 1 w あたり数分（numba で 1 分未満）、学習 1 シードあたり 1〜2 分（K=400, n_e=232, 数千ステップ）× 5 シード × 13 点。
@@ -291,12 +309,15 @@ python run_chipping.py --ablation A1,A5   # アブレーション指定
 
 ## 12. 実装順序（マイルストーン）
 
-1. `chipping.py` + テスト 1, 2 → `fig12a` と `fig_observables` を出し、w_c≈1/3 の物理を確認
-2. `dataset.py` + テスト 3
-3. `model.py` / `training.py` を 002 から移植・拡張（バイアス、ε スケジュール、EMA）+ テスト 4
-4. `experiment.py` で単一 w の学習 → 対照フィルタ比較
+0. **（済）** `rsmi/model.py` / `rsmi/training.py` / `rsmi/dataset.py` を後方互換で拡張（§2.1 の 1〜7）→ 002 を再実行し `002_out/` と一致することを確認
+1. `rsmi/chipping.py` + テスト 1, 2 → `fig12a` と `fig_observables` を出し、w_c≈1/3 の物理を確認
+2. `rsmi/dataset.py` に Geometry1D を追加 + テスト 3
+3. 拡張済みの `train_rsmi` でテスト 4（InfoNCE の健全性）
+4. `rsmi/experiment_chipping.py` で単一 w の学習 → 対照フィルタ比較
 5. w スキャンで `fig12b` → G2, G3 を判定
 6. アブレーション A1–A6
+
+※ `rsmi/` の共有モジュール（model / training / dataset / config）を変更したら、その都度 §2.1 の回帰確認（002 の再実行と `002_out/` との比較）を行う。
 
 ---
 

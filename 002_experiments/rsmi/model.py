@@ -14,21 +14,31 @@ class CoarseGrainer(nn.Module):
     """
     V 上の線形フィルタ λ を使って、ブロック v から 1 個の粗視化スピン h = ±1 を作る。
 
-        P(h = +1 | v) = sigmoid(λ · v)
+        P(h = +1 | v) = sigmoid(λ · v + b)
 
     学習時は Gumbel-sigmoid（Binary Concrete）で連続緩和し、微分できるようにする。
+
+    use_bias=False（既定、2 次元イジング版）ではバイアス b は持たない（b = 0）。
+    質量のような非負の入力を二値化するときは use_bias=True にして閾値 -b も学習する。
+    入力 v の前処理（スケーリング等）はこのクラスの外で済ませておく。
     """
 
-    def __init__(self, n_v: int, init_weights=None, init_scale: float = 0.5):
+    def __init__(self, n_v: int, init_weights=None, init_scale: float = 0.5,
+                 use_bias: bool = False, init_bias: float = 0.0):
         super().__init__()
         if init_weights is None:
             init = init_scale * torch.randn(n_v)
         else:
             init = torch.as_tensor(init_weights, dtype=torch.float32).clone()
         self.filter_weights = nn.Parameter(init)  # λ
+        # バイアスは乱数を使わずに初期化する（use_bias=False の結果を変えないため）
+        self.bias = nn.Parameter(torch.tensor(float(init_bias))) if use_bias else None
 
     def logits(self, v: torch.Tensor) -> torch.Tensor:
-        return v @ self.filter_weights  # (batch,)
+        logits = v @ self.filter_weights  # (batch,)
+        if self.bias is not None:
+            logits = logits + self.bias
+        return logits
 
     def sample_relaxed(self, v: torch.Tensor, temperature: float) -> torch.Tensor:
         """学習用：連続緩和した h ∈ (-1, 1) を返す。temperature → 0 で ±1 に近づく。"""
