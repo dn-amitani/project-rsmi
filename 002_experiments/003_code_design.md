@@ -70,6 +70,7 @@ Ref. 44 系の文献は「凝集率 1・チッピング率 w」の規約で臨�
 002_experiments/
 ├── 003_code_design.md                  ← 本書
 ├── 003_run_chipping_aggregation.py     ← 入口（引数解析・STEP 実行・図保存）。002_run_2d_ising_sampling.py と同じ構成
+├── 003_visualize_chipping_dynamics.py  ← 【新規】ダイナミクスの可視化の入口（§3.5）。RSMI の学習はしない
 ├── 002_run_2d_ising_sampling.py        ← 002 の入口（回帰確認に使う。変更しない）
 ├── 002_out/                            ← 002 の出力（回帰確認の基準）
 ├── 003_out/                            ← 生成物（.gitignore 対象: cache/*.npz, PNG, CSV）
@@ -80,9 +81,9 @@ Ref. 44 系の文献は「凝集率 1・チッピング率 w」の規約で臨�
 │   │                               【拡張済】入力前処理 transform_inputs / FeatureStandardizer
 │   ├── model.py                 ← 【拡張済】CoarseGrainer に use_bias / init_bias
 │   ├── training.py              ← 【拡張済】ε スケジュール Eq.(B9)・EMA・バイアス・critic 構造・device
-│   ├── chipping.py              ← 【新規】チッピング・凝集模型の MC シミュレータ（ising.py に相当）
+│   ├── chipping.py              ← 【新規】MC シミュレータ（make_initial_state / advance / run_trajectory / simulate_chipping。ising.py に相当）
 │   ├── experiment_chipping.py   ← 【新規】003 の STEP 1〜4（experiment.py に相当）
-│   ├── plots_chipping.py        ← 【新規】Fig.12a/b 相当 + 補助図（plots.py に相当）
+│   ├── plots_chipping.py        ← 【新規】Fig.12a/b 相当 + 補助図 + ダイナミクス図 V1〜V5（§3.5。plots.py に相当）
 │   └── ising.py, rg.py, experiment.py, plots.py   ← 002 専用（変更しない）
 └── tests/
     └── test_chipping.py         ← 物理・幾何の最小テスト（§9）
@@ -150,6 +151,65 @@ def simulate_chipping(
 
 w グリッド（DEFAULT）：`[0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.33, 0.36, 0.4, 0.5, 0.8, 1.0]`
 （論文 Fig. 12b の点の配置にならい、w_c=1/3 近傍を密にする）
+
+### 3.5 ダイナミクスの可視化（別スクリプト `003_visualize_chipping_dynamics.py`）
+
+目的：学習用の配位（時間的に間引いた定常サンプル）だけでは見えない「系が時間とともにどう動くか」を目で確認する。特に次の 3 点を確かめる。
+(a) 低 w では質量が平らに揺らぐだけ、高 w では凝縮体がランダムウォークしながら合体していく、という相の違い
+(b) §3.2 の合体時間 τ_coal の見積りが妥当か
+(c) §3.3 の「2 つの初期条件からの合流」が実際に起きているか
+
+#### 3.5.1 RSMI 本体と分ける理由
+* RSMI 側は「定常状態から間引いたサンプル」を大量に作ってキャッシュする。可視化側は「1〜数本のチェーンの時系列全体」を細かく記録する。必要なデータの形が違う。
+* 可視化は学習を伴わず数十秒で終わる。RSMI の実行（数十分〜数時間）とは独立に、何度でも試せるようにする。
+* キャッシュ（`003_out/cache/`）には読み書きしない。乱数シードも RSMI 側とは独立にする。
+
+#### 3.5.2 シミュレータ側の共通化（`rsmi/chipping.py`）
+更新規則（§1.3 のランダム逐次更新）は 1 か所だけに実装し、学習データ生成と可視化の両方から呼ぶ。
+
+```python
+def advance(
+    m: np.ndarray,            # (R, L) int32。その場で書き換える
+    w: float | np.ndarray,    # スカラー、または チェーンごとの (R,) 配列
+    n_attempts: int,          # 試行回数（1 スイープ = L 試行）
+    rng: np.random.Generator,
+) -> None: ...
+
+def run_trajectory(
+    m0: np.ndarray,           # (R, L) 初期状態
+    w: float | np.ndarray,
+    record_times: np.ndarray, # 記録するスイープ時刻（単調増加。線形でも対数間隔でもよい）
+    rng: np.random.Generator,
+) -> np.ndarray:              # (len(record_times), R, L) int32
+
+def make_initial_state(L, rho, R, kind: str, rng) -> np.ndarray   # "uniform" | "condensate" | "random"
+```
+* `simulate_chipping`（§3.1）は内部で `make_initial_state` と `advance` を呼ぶだけにする。初期状態を作る処理と更新処理は、学習データ生成と可視化で完全に同じものになる。
+* `w` にチェーンごとの配列を渡せるようにする。こうすると、図で比べたい複数の w（例：0.05, 1/3, 1.0, 5.0）を **1 回のベクトル化した実行**でまとめてシミュレーションできる。
+* `n_attempts` を試行単位にしておくと、ミクロ表示（下の V4）で `n_attempts=1` を繰り返し、1 回の動きごとの変化を取り出せる。イベントログ用の別実装は不要になる。
+* numba 版の内側ループ（§3.2）も `advance` の中に置く。
+
+#### 3.5.3 図・動画の仕様（出力先 `003_out/dynamics/`）
+| ID | ファイル | 内容 | 何が見えるか |
+|----|----------|------|--------------|
+| V1 | `kymograph_short.png` | 時空図。横軸がサイト i、縦軸が時間（最初の約 500 スイープを毎スイープ記録）、色が log1p(m_i)。w ごとにパネルを横に並べる | 初期の一様状態から、低 w では平らな揺らぎ、高 w では小さな塊が生まれて動き始める様子 |
+| V2 | `kymograph_long.png` | V1 と同じ形式で、長時間（例：40,000 スイープ）を対数間隔で約 1,000 時刻だけ記録。縦軸は対数時間 | 凝縮体の軌跡が合流して本数が減っていく粗大化。最後の 1 本になる時刻と τ_coal（§3.2）の比較 |
+| V3 | `observables_vs_time.png` | ⟨max_i m_i⟩/L、p(0)、凝縮体の数（m_i ≥ m_th のサイト数）の時系列。横軸は対数時間。init="uniform" と "condensate" を重ねて表示し、R 本のチェーンで平均 ± 標準誤差を取る。t^{1/2} の補助線と τ_coal の縦線を引く | §3.3 の合流チェックを目で確認する。両曲線が合流した時刻 ≤ n_burn_in なら OK |
+| V4 | `micro_steps.png` | L=24、w=1 程度、R=1 で、1 試行ごとの状態を棒グラフで十数コマ並べる。動いたサイトを色付けし、「chip（1 個だけ移動）」か「aggregate（全量移動）」かを、状態の差分から判定して注記する | Eq. (23)–(24) の更新規則そのもの（質量保存、片側への移動）の確認 |
+| V5 | `anim_w{w}.gif`（任意、`--gif`） | 1 本のチェーンについて、各サイトの質量 m_i の棒グラフを時間とともに描き直すアニメーション。縦軸は log1p(m)、時刻と ⟨max m⟩/L をタイトルに表示 | 凝縮体が動き回り、合体する様子を直感的に見る |
+
+* 描画は matplotlib だけで行う。GIF は `matplotlib.animation.PillowWriter` を使い、ffmpeg は不要にする（Pillow は matplotlib の依存として入っている）。
+* 色のスケールは w ごとに変えず、全パネル共通の `log1p(m)` の範囲 [0, log1p(L)] に固定する。相の違いを色の濃さで公平に比べるため。
+* メモリ：L=256、R=8、記録時刻 1,000 で 256×8×1000×4 B ≈ 8 MB 程度なので問題ない。
+
+#### 3.5.4 CLI
+```bash
+cd 002_experiments
+python 003_visualize_chipping_dynamics.py --quick                 # L=64, 3,000 スイープ, w=0.05,1/3,1.0,5.0（数秒〜十数秒）
+python 003_visualize_chipping_dynamics.py                         # L=256, 40,000 スイープ（numba 推奨）
+python 003_visualize_chipping_dynamics.py --w 0.1,0.4 --gif --show
+# 共通: --L, --rho, --sweeps, --chains R, --seed, --outdir（既定 003_out/dynamics）
+```
 
 ---
 
@@ -287,6 +347,7 @@ save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard
 2. **w=0 の定常分布**：p(0) ≈ 1/2, p(1) ≈ 1/4（許容誤差 0.02、L=64, 小規模）
 3. **窓の切り出し**：V・B・E が互いに素で、和集合が全サイト（env_width=None の場合）、周期境界を跨いでも正しい
 4. **InfoNCE の健全性**：E を V と独立にシャッフルしたデータで I_NCE ≈ 0（|I| < 0.02）
+5. **1 試行の更新規則**：`advance(n_attempts=1)` の前後で、変化するのは隣り合う 2 サイトだけであり、その変化は (−1, +1)（chip）か (−m_i, +m_i)（aggregate）のどちらかである。あわせて、`run_trajectory` の全記録時刻で質量が保存されていることを確認する
 
 ---
 
@@ -301,6 +362,7 @@ save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard
 | `fig_ablation_*.png` | A1–A6 の結果 |
 | `fig_observables.png` | ⟨max m⟩/L, p(0), C(r) の w 依存（物理側の参照） |
 | `rsmi_vs_w.csv` | 数値結果一式 |
+| `dynamics/*.png`, `dynamics/*.gif` | ダイナミクスの可視化 V1〜V5（§3.5）。`003_visualize_chipping_dynamics.py` で生成 |
 
 ---
 
@@ -322,7 +384,9 @@ python 003_run_chipping_aggregation.py --ablation A1,A5   # アブレーショ�
 ## 12. 実装順序（マイルストーン）
 
 0. **（済）** `rsmi/model.py` / `rsmi/training.py` / `rsmi/dataset.py` を後方互換で拡張（§2.1 の 1〜7）→ 002 を再実行し `002_out/` と一致することを確認
-1. `rsmi/chipping.py` + テスト 1, 2 → `fig12a` と `fig_observables` を出し、w_c≈1/3 の物理を確認
+1. `rsmi/chipping.py`（make_initial_state / advance / run_trajectory / simulate_chipping）+ テスト 1, 2, 5
+   → `003_visualize_chipping_dynamics.py --quick` で V1〜V4 を出し、更新規則・相の違い・合流時刻を確認したうえで §3.4 の n_burn_in を確定
+   → `fig12a` と `fig_observables` を出し、w_c≈1/3 の物理を確認
 2. `rsmi/dataset.py` に Geometry1D を追加 + テスト 3
 3. 拡張済みの `train_rsmi` でテスト 4（InfoNCE の健全性）
 4. `rsmi/experiment_chipping.py` で単一 w の学習 → 対照フィルタ比較
