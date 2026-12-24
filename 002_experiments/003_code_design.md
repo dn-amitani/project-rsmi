@@ -11,7 +11,7 @@
 | ID | 再現対象 | 論文での記述 | 合格基準（定性的） |
 |----|----------|--------------|--------------------|
 | G1 | **Fig. 12a**：1 サイトの質量分布 p(m) | w=0.02 で指数減衰、w=0.33 で純べき、w=5 でべき + m≈L 付近の凝縮ピーク | 3 つの w で形状が区別できる（log-log 図） |
-| G2 | **Fig. 12b**：最適 RSMI I_Λ(H:E) の w 依存性 | L=256, L_B=8。低 w 側・凝縮相側で異なる値に飽和し、転移点 w_c≈1/3 付近でわずかなピーク | 低 w で ~0.14 nats、w_c 付近で最大（~0.58）、大 w で ~0.46 へ下がる傾向を再現（絶対値は ±0.05 nats 程度のずれは許容） |
+| G2 | **Fig. 12b**：最適 RSMI I_Λ(H:E) の w 依存性 | L=256, L_B=8。低 w 側・凝縮相側で異なる値に飽和し、転移点 w_c≈1/3 付近でわずかなピーク（論文実測：w=0.02 で ~0.14、w=0.40 で最大 ~0.58、w=1.00 で ~0.46 nats） | 低 w で ~0.14 nats、転移点付近（有限サイズシフト込みで w≈0.33〜0.40）でピークを再現。**注**：L_V=8 の保守的テスト評価 `I_hard` では強凝縮側の理論上限が下がるため（§8.2）、大 w 側は 0.1〜0.3 nats への低下も許容し、論文値 ~0.46 nats との対応は L_V 感度解析（A2）と `I_soft`/`I_hard` 比較（§5.3）で確認 |
 | G3 | 最適フィルタ Λ の形 | 「すべての w で最適な粗視化は V 内の質量の平均」 | 学習した Λ がほぼ一様（同符号・同程度の重み） |
 
 DL フレームワークは **PyTorch**（既存実装と同じ）。CPU のみで数十分〜数時間で回る規模を標準設定とする。
@@ -95,10 +95,10 @@ Ref. 44 系の文献は「凝集率 1・チッピング率 w」の規約で臨�
 
 | # | 拡張内容 | 場所 / 引数 | 状態 |
 |---|----------|-------------|------|
-| 1 | 粗視化にバイアス項（§6.2） | `CoarseGrainer(use_bias=False, init_bias=0.0)`, `train_rsmi(use_bias=..., init_bias=...)` | 済 |
+| 1 | 粗視化にバイアス項・符号揃え・閾値単独学習（§6.2） | `CoarseGrainer(use_bias=False, init_bias=0.0)`, `train_rsmi(use_bias=..., init_bias=..., learn_bias=None)`, `model.align_sign(weights, bias=None)` | 済 |
 | 2 | Gumbel 温度スケジュール Eq.(B9) `ε_t = max(ε_min, ε_max·exp(−r t))` | `train_rsmi(temperature_schedule="anneal"\|"paper", temperature_start=ε_max, temperature_end=ε_min, temperature_decay_rate=r)`、関数 `gumbel_temperature_paper` | 済 |
 | 3 | I_NCE の指数移動平均（論文の「maximal RSMI = 移動平均」） | `TrainingHistory.i_nce_ema`（`ema_alpha`）、関数 `exponential_moving_average` | 済 |
-| 4 | 入力前処理（§4.3）をモデルの外で行う | `dataset.transform_inputs(kind="linear"\|"log1p", scale)`, `dataset.FeatureStandardizer` | 済 |
+| 4 | 入力前処理（§4.3）をモデルの外で行う | `dataset.transform_inputs(kind="linear"\|"log1p", scale=1.0, shift=0.0)`, `dataset.FeatureStandardizer` | 済 |
 | 5 | `device` 引数（cuda があれば使用、なければ CPU） | `train_rsmi(device=None)`（None なら V と同じ）、`evaluate_infonce` はモデルのデバイスに合わせる | 済 |
 | 6 | critic 構造の切替（論文値 32 ユニット×2, 埋め込み 8） | `train_rsmi(critic_kwargs=dict(embed_dim, hidden_h, hidden_e))` | 済 |
 | 7 | λ の初期化スケール（§4.3） | `train_rsmi(init_scale=0.5)` | 済 |
@@ -121,29 +121,32 @@ def simulate_chipping(
     n_samples_per_chain: int,
     n_thin: int,              # 保存間隔（スイープ）
     rng: np.random.Generator,
-    init: str = "uniform",    # "uniform"(m_i=ρ) | "random"(多項分布)
+    init: str = "uniform",    # "uniform"(m_i=ρ) | "condensate"(1サイトにρL集中) | "random"(多項分布)
 ) -> np.ndarray:              # (n_chains * n_samples_per_chain, L), int32
 ```
 
-### 3.2 実装方針
+### 3.2 実装方針と緩和時間の見積り
 * **チェーン方向にベクトル化**：R 本の独立チェーンを `m.shape == (R, L)` で持ち、1 試行ごとに R 本同時に `(サイト, 操作, 方向)` を乱数で決めて fancy indexing で更新。チェーン間で衝突しないので正しい。
   * 乱数は 1 スイープ分（L×R）をまとめて生成してからループ（Python オーバーヘッド削減）。
-* **高速化オプション**：`numba` が import できれば `@njit` 版の内側ループ（チェーン×試行の二重ループ）を使う。requirements には「任意」として追記。
-  * 参考コスト（numpy 版、事前検証の実測）：L=128, R=64, 1500 スイープ ≈ 11 秒。L=256 では 1 スイープ当たり約 2 倍。numba 版は 1〜2 桁高速を見込む。
-* 初期状態は一様 m_i = ρ。凝縮相では凝縮体形成（粗大化）に時間がかかるので burn-in は w と L に応じて長めに取る（§3.3 で判定）。
+* **凝縮相の粗大化（合体）時間スケール**：Eq. (24) では凝縮体全体が 1 スイープ（= L 試行）あたり確率 `w/(1+w)` で隣へランダムウォークする。周期格子 L 上で距離 L/2 離れた最後の 2 個の凝縮体が合体するまでの平均スイープ数は
+  ```
+  τ_coal ≈ (L^2 / 8) · (1 + w) / w   スイープ
+  ```
+  であり、L=256 では w=1.0 で **約 16,400 スイープ**、w=0.40 で **約 28,700 スイープ**を要する（数千スイープでは複数クラスタが残った緩和途中の状態になる）。
+* **高速化（numba を標準推奨）**：L=256 で `n_burn_in >= 40,000` スイープを実用時間（1 w あたり数秒）で回すため、`numba` の `@njit` 版内側ループ（チェーン×試行の二重ループ）を標準推奨とする（requirements に追記。未導入環境では numpy 版へフォールバックし、長いスイープ数に対する所要時間の注意を表示する）。
 * 生成配位は `003_out/cache/chipping_L{L}_w{w:.3f}_seed{seed}.npz` にキャッシュ（再実行時に再利用）。
 
 ### 3.3 定常性・相関時間のチェック（ログ出力）
 * 観測量：`p(0)`, `⟨max_i m_i⟩/L`（凝縮体分率）, 2 点相関 C(r)=⟨m_i m_{i+r}⟩−ρ²
-* burn-in の後半 2 区間で観測量が統計誤差内で一致すること、を自動チェックし警告を出す。
+* **2 初期条件からの合流チェック（凝縮相の緩和不足対策）**：粗大化は `⟨max m⟩ ~ t^{1/2}` と遅いため、単一初期状態の後半 2 区間比較だけでは未緩和を見逃しやすい。w > 0.3 では `init="uniform"`（下からの粗大化）と対照用の少数チェーン `init="condensate"`（上からの蒸発緩和）の双方で `⟨max_i m_i⟩/L` と `p(0)` を比較し、burn-in 終了時点で両者が統計誤差内で合流していることを自動チェックして未合流なら警告を出す（低 w 側は後半 2 区間の一致チェックで十分）。
 * `n_thin` は `max m` の自己相関時間 τ_int の 2 倍以上を推奨（ログに τ_int を表示）。
 
 ### 3.4 サンプル数
-| プリセット | L | R | n_burn_in | 保存配位数 / w | w の点数 |
+| プリセット | L | R | n_burn_in（w < 0.3 / w ≥ 0.3） | 保存配位数 / w | w の点数 |
 |---|---|---|---|---|---|
-| QUICK | 64 | 64 | 500 | 1 000 | 5 |
-| DEFAULT | 256 | 128 | 3 000 | 8 000 | 13 |
-| PAPER | 256 | 256 | 10 000 | 20 000 | 16 |
+| QUICK | 64 | 64 | 1 000 / 3 000 | 1 000 | 5 |
+| DEFAULT | 256 | 128 | 5 000 / 40 000 | 8 000 | 13 |
+| PAPER | 256 | 256 | 10 000 / 80 000 | 20 000 | 16 |
 
 w グリッド（DEFAULT）：`[0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.33, 0.36, 0.4, 0.5, 0.8, 1.0]`
 （論文 Fig. 12b の点の配置にならい、w_c=1/3 近傍を密にする）
@@ -165,7 +168,8 @@ class Geometry1D:
     n_v, n_e
 ```
 * デフォルト：**L_V = 8, L_B = 8, E = 残り全サイト（n_e = 256 − 8 − 16 = 232）**
-  * 論文は L_V を明示していないため 8 を既定とし、{4, 8, 16} を感度解析（§7, A2）。
+  * 論文は L_V を明示していないため 8 を既定とし、**{4, 8, 16, 32, 64}** を感度解析（§7, A2）。特に凝縮相の飽和値（§8.2）は L_V/L に強く依存するため広めに振る。
+  * 論文 Appendix B の Table I では 2D 系に有限の環境幅 L_E（10, 4）を指定しているが、1D の本系で `env_width=None`（n_e=232）としたときの w=0 の保存則由来 MI 見積り（~0.11〜0.13 nats, §8.1）が Fig. 12b の低 w 値（0.138 nats）と定量的に一致するため、本実験では「系の残り全部」を既定とする。
 
 ### 4.2 切り出し
 * 並進対称性を使い、1 配位から `n_windows` 個のランダムなオフセット s を選んで `np.roll(config, −s)` 相当のインデックスで V・E を取る（周期境界）。
@@ -178,10 +182,10 @@ class Geometry1D:
 
 | 入力 | 既定の変換 | 理由 |
 |------|------------|------|
-| V → 粗視化 Λ·v | `v / ρ`（線形のまま） | 論文の結論「最適フィルタ = V 内質量の平均」を Λ の形としてそのまま解釈するため |
+| V → 粗視化 Λ·v + b | `(m − ρ) / ρ`（平均引き線形変換） | 線形性を保って「最適フィルタ = V 内質量の平均」という Λ の解釈を維持しつつ、入力をゼロ平均化して初期値 `init_bias=0` が平均質量閾値 Σm = ρL_V に対応するようにし、学習初期の sigmoid 飽和を防ぐため |
 | E → critic | `log1p(m)` を特徴ごとに標準化（学習データの平均・標準偏差） | 凝縮体の巨大値で MLP が飽和・発散するのを防ぐ |
 
-* 変換は `rsmi.dataset.transform_inputs` / `FeatureStandardizer`（標準化の統計量は学習データのみから求める）で行い、`--v-transform {linear,log1p}` / `--e-transform {linear,log1p}` で切替可能にし、アブレーション（A4）で結果の頑健性を確認。
+* 変換は `rsmi.dataset.transform_inputs`（V 側は `kind="linear", scale=rho, shift=rho`）および `FeatureStandardizer`（標準化の統計量は学習データのみから求める）で行い、`--v-transform {linear,log1p}` / `--e-transform {linear,log1p}` で切替可能にし、アブレーション（A4）で結果の頑健性を確認。
 * 粗視化側を linear にしても sigmoid が飽和するだけで数値的には安全。初期化スケールは `train_rsmi(init_scale=0.5 / sqrt(L_V))` 程度に下げる。
 
 ---
@@ -213,9 +217,9 @@ I_NCE = log K − CrossEntropy(F, diag)
 
 ### 5.3 RSMI の推定値（2 種類を両方記録）
 1. **論文方式**：学習終盤の I_NCE（ソフト h）の指数移動平均（`history.i_nce_ema` の最後の 10% ステップの平均）
-2. **保守的方式**：学習済み Λ を固定し、ハード h=±1 で **critic を新規に学習**→テストデータで I_NCE を評価（002 の STEP 3 と同じ `evaluate_infonce`）。平均 ± 標準誤差。
+2. **保守的方式**：学習済みの **`(Λ, b)` の組を両方とも固定**し（`train_rsmi(..., learn_filter=False, init_weights=Λ, use_bias=True, init_bias=b)`）、ハード h=±1 で **critic を新規に学習**→独立なテスト配位で `evaluate_infonce` を評価。平均 ± 標準誤差。（※ `b` を渡し忘れると閾値がずれて I_hard が潰れるので注意）
 
-Fig. 12b には (2) の「n_seeds 中の最大値」を主系列、(1) を薄い補助線で示す。
+Fig. 12b には (2) の「n_seeds 中の最大値」を主系列、(1) を補助線として両方重ねて表示し、訓練時推定とテスト評価の差も可視化する。
 
 ---
 
@@ -225,23 +229,25 @@ Fig. 12b には (2) の「n_seeds 中の最大値」を主系列、(1) を薄い
 for w in w_grid:
     configs = step1_simulate(w)                       # キャッシュあり
     stats[w] = 観測量（p(m), max m/L, C(r)）
-    V, E   = step2_extract(configs, geom)              # 配位単位で train/test 分割
+    V, E   = step2_extract(configs, geom)              # 配位単位で train/test 分割 + 前処理
     for seed in range(n_seeds):
-        Λ, hist = step3_train(V_tr, E_tr, seed)
-        I_soft  = EMA(hist)
-        I_hard  = evaluate_fixed_filter(Λ, V_tr, E_tr, V_te, E_te)
-    record(w, best seed の I, Λ, 全シードの分布)
-save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard_sem, uniformity(Λ), ...)
+        Λ, b, hist = step3_train(V_tr, E_tr, seed)
+        Λ, b = align_sign(Λ, b)                        # Λ と b を必ず同符号で反転
+        I_soft = EMA(hist)
+        I_hard = evaluate_fixed_filter(Λ, b, V_tr, E_tr, V_te, E_te)
+    record(w, best seed の I, (Λ, b), 全シードの分布)
+save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard_sem, bias, uniformity(Λ), ...)
 ```
 
 ### 6.1 フィルタの一様性の定量化（G3）
 `uniformity(Λ) = |Σ_i Λ_i| / (Σ_i |Λ_i|)` ∈ [0,1]（1 = 全成分同符号）と、変動係数 `std(Λ)/|mean(Λ)|` を記録。
 
-### 6.2 バイアス項と対照フィルタ（002 の STEP 3 に相当）
-* 質量は非負なので、バイアス無しの Λ·v では logit が常に一方に偏り、「V の質量が多いか少ないか」という二値化の境界を表現できない。
-  → 粗視化は **`CoarseGrainer(use_bias=True)`**（logit = Λ·v + b）とし（002 は既定の `use_bias=False` のまま）、h = sign(Λ·v − c) の閾値 c = −b も学習する。
-* 各 w で以下の固定フィルタの I(H:E) を同じ手順で評価し、学習フィルタが最良かを確認:
-  * 一様平均（mass averaging、閾値は学習データの Σv の中央値）、単一サイト（decimation）、交互符号、ランダム
+### 6.2 バイアス項・符号対称性・対照フィルタ（002 の STEP 3 に相当）
+* **バイアス項と符号揃え**：質量は非負なので、任意の二値化境界（特に凝縮相の大質量側閾値）を表現できるよう粗視化は **`CoarseGrainer(use_bias=True)`**（`logit = Λ·v + b`）とし（002 は既定の `use_bias=False` のまま）、閾値 `c = −b` も学習する。
+  * `h → −h` の対称変換は `(Λ, b) → (−Λ, −b)` なので、表示・保存・固定評価時は必ず `rsmi.model.align_sign(Λ, b)` で **`Λ` と `b` の両方に同じ符号を掛ける**（`Λ` だけ反転すると閾値の符号が逆転する）。
+* **対照フィルタの評価プロトコル（閾値 `b` の単独学習）**：
+  * 強凝縮相（例：w=5.0, p(0)≈0.93, L_V=8）では `0.93^8 ≈ 0.56 > 0.5` の確率でブロック内全質量が 0 になるため、「学習データの Σm の中央値」を固定閾値にすると閾値が 0 に潰れ、かつ凝縮体検出の最適閾値（大質量側）とも一致しない。
+  * そこで各対照フィルタ（一様平均 mass averaging、単一サイト decimation、交互符号、ランダム）については、**フィルタ形状 `Λ` を固定したままスカラー閾値 `b` と critic だけを学習**（`train_rsmi(..., learn_filter=False, use_bias=True, learn_bias=True)`）して各フィルタ形状に対する最良の `b*` を求めた上で、学習フィルタと全く同じ保守的方式（`(Λ, b*)` 固定・新規 critic・テストデータ `evaluate_infonce`）で I(H:E) を比較する。
 
 ---
 
@@ -250,7 +256,7 @@ save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard
 | ID | 内容 | 期待・目的 |
 |----|------|-----------|
 | A1 | L_B ∈ {2, 4, 8, 16} | 低 w 相の値が L_B にほぼ依存しない（保存則由来, §8）か、転移付近のピークが L_B とともに鋭くなるか |
-| A2 | L_V ∈ {4, 8, 16} | 論文で未記載のパラメータへの依存性を把握 |
+| A2 | L_V ∈ {4, 8, 16, 32, 64} | 論文で未記載のパラメータへの依存性、特に強凝縮相の飽和値と L_V/L の関係（§8.2）を検証 |
 | A3 | \|H\| ∈ {1, 2}（2 成分版は `rsmi/model.py` の `CoarseGrainer` に出力次元 `n_h`（既定 1）を追加して拡張） | 2 成分にしても I が有意に増えなければ \|H\|=1 が十分 |
 | A4 | 入力前処理 linear / log1p | 結論が前処理に依存しないこと |
 | A5 | **E = 残り全部 vs. 有限幅シェル（env_width=16）** | §8 の保存則寄与の切り分け |
@@ -261,9 +267,15 @@ save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard
 ## 8. 物理的注意点（結果解釈のための設計上の論点）
 
 1. **質量保存による RSMI の下駄**
-   w=0 では定常状態が積測度（§1.2 で幾何分布を確認）なので、*局所的な*空間相関は存在しない。それでも論文 Fig. 12b は w=0 で約 0.14 nats を示す。これは有限系の**総質量保存**（Σ_V + Σ_B + Σ_E = L）により、E を「系の残り全部」とすると Σ_E から Σ_V が部分的に分かるためと解釈できる。
-   → 既定の E = 残り全部で論文値を再現し、A5 の有限シェル版では w=0 で I ≈ 0 となることを確認して寄与を分離する。
-2. **凝縮相の値**：凝縮体（m≈L(1−ρ_c/ρ)）が V にあるか否かは、E 側の「凝縮体の不在」から分かるので、h=「V の質量が大きいか」で 1 ビット近い情報が取れる。ただし凝縮体が V に入る確率は L_V/L と小さく h の分布が偏るため、エントロピー H(h) が log 2 を下回り、~0.46 nats 程度で飽和すると予想。
+   w=0 では無限系極限の定常状態は積測度（§1.2 で幾何分布を確認）なので、*局所的な*空間相関は存在しない。それでも論文 Fig. 12b は低 w（w=0.02）で 0.138 nats を示す。これは有限系の**総質量保存**（Σ_V + Σ_B + Σ_E = L）により、E を「系の残り全部」（n_e=232）とすると Σ_V と Σ_E の決定係数が `ρ^2 = n_v·n_e / ((L − n_v)(L − n_e)) ≈ 0.312` となり、二値化後の相互情報量が `I(H:E) ≈ 0.11〜0.13 nats` 残ることで定量的に説明できる。
+   → 既定の E = 残り全部で論文値を再現し、A5 の有限シェル版（env_width=16 では `ρ^2 ≈ 0.005 ⇒ I ≈ 0`）で寄与を分離する。
+2. **凝縮相の上限と L_V 依存性**
+   強凝縮極限（`w → ∞`、全質量 L が単一サイトに凝縮）では、粗視化前の厳密な相互情報量ですら
+   ```
+   I(V : E) = H_2(L_V / L) − ((L_V + 2 L_B) / L) · H_2(L_V / (L_V + 2 L_B))
+   ```
+   で抑えられる（`H_2(p) = −p log p − (1−p) log(1−p)`）。**L=256, L_B=8, L_V=8 では `H_2(8/256) = 0.139 nats`、バッファの曖昧さを引くと `I(V:E) = 0.079 nats`** にしかならず、単一凝縮体の検出だけでは `L_V ≈ 64〜80`（`I(V:E) ≈ 0.41〜0.45 nats`）でないと 0.46 nats には届かない。
+   論文 Fig. 12b が右端 w=1.0 で ~0.46 nats を示している要因としては、(i) 論文の L_V が 32〜64 程度と大きい、(ii) w=1.0 では臨界背景質量 `ρ_c(1) = √2 − 1 ≈ 0.414` が約 41% 残るうえ緩和時間次第で複数クラスタが寄与する、(iii) 論文の公式実装は train/test 分割を行わず訓練データの InfoNCE EMA（`I_soft`）を報告しており n_e=232 による正の推定バイアスが乗る、の 3 点が考えられる。本実験では §5.3（`I_soft` vs `I_hard`）、§3.3（緩和合流チェック）、A2（`L_V ∈ {4..64}`）によってこれらを明確に切り分ける。
 3. **非平衡性**：アルゴリズムはハミルトニアンを使わないので変更不要。ただし定常状態への緩和（凝縮相の粗大化）が不十分だと結果が w ではなく緩和時間に依存するため、§3.3 のチェックを必須とする。
 
 ---
@@ -297,13 +309,13 @@ save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard
 ```bash
 cd 002_experiments
 python 003_run_chipping_aggregation.py --quick            # 動作確認（数分）
-python 003_run_chipping_aggregation.py                    # DEFAULT（CPU で 1〜2 時間程度を想定）
+python 003_run_chipping_aggregation.py                    # DEFAULT（numba 推奨、CPU で 1〜2 時間程度を想定）
 python 003_run_chipping_aggregation.py --preset paper     # 論文規模（numba 推奨、数時間）
 python 003_run_chipping_aggregation.py --ablation A1,A5   # アブレーション指定
 # 共通: --seed, --outdir（既定 003_out）, --device {cpu,cuda}, --w-grid 0,0.1,0.33,1 --n-seeds 5 --no-cache
 ```
 
-時間配分の見積り（DEFAULT, CPU）：サンプリング 1 w あたり数分（numba で 1 分未満）、学習 1 シードあたり 1〜2 分（K=400, n_e=232, 数千ステップ）× 5 シード × 13 点。
+時間配分の見積り（DEFAULT, CPU）：サンプリングは numba 利用で 1 w あたり数秒〜数十秒（w≥0.3 は 40,000 スイープのため numpy のみだと十数分かかる）、学習 1 シードあたり 1〜2 分（K=400, n_e=232, 数千ステップ）× 5 シード × 13 点。
 
 ---
 
@@ -325,10 +337,10 @@ python 003_run_chipping_aggregation.py --ablation A1,A5   # アブレーショ�
 
 | 項目 | 仮決め | 根拠 |
 |------|--------|------|
-| L_V | 8 | 未記載。A2 で感度確認 |
-| E の範囲 | 系の残り全部 | Sec. II.A の定義「E forms the remainder of the system」と w=0 の非ゼロ値 |
+| L_V | 8（A2 で 4〜64 を走査） | 未記載。強凝縮相の厳密上限 `I(V:E)` が `L_V/L` で決まるため（§8.2）、A2 で `{4, 8, 16, 32, 64}` の依存性を確認 |
+| E の範囲 | 系の残り全部 | Sec. II.A の定義「E forms the remainder of the system」および w=0 での保存則由来値（`≈0.11〜0.13 nats`）と論文値 `0.138 nats` の定量的一致（§8.1） |
 | H の成分数・種類 | 1 成分の二値 | Fig. 12b の値 < log 2 |
-| 粗視化のバイアス | あり | 非負の質量を二値化するための閾値が必要 |
-| 入力前処理 | V: 線形, E: log1p + 標準化 | 数値安定性 |
+| 粗視化のバイアス | あり（`use_bias=True`、対照フィルタは `learn_bias=True`） | 非負の質量に対し任意の二値化閾値（特に凝縮相の大質量側閾値）を表現するため |
+| 入力前処理 | V: 平均引き線形 `(m−ρ)/ρ`, E: log1p + 標準化 | V の線形解釈を保ちつつ `init_bias=0` での初期飽和を防ぎ、E の数値安定性を確保するため |
 | 移動方向 | 左右どちらか一方を等確率 | 質量保存 |
 | サンプル数・学習ステップ | §3.4, §5.2 | Table II（dimer）からの類推 |

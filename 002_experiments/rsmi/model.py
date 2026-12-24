@@ -90,8 +90,18 @@ class SeparableCritic(nn.Module):
         return self.embed_h(h) @ self.embed_e(e).T  # (batch, batch)
 
 
-def align_sign(weights: np.ndarray) -> np.ndarray:
-    """h → -h の対称性があるので、成分の和が正になるように符号をそろえる（表示用）。"""
+def align_sign(
+    weights: np.ndarray,
+    bias: float | np.ndarray | None = None,
+) -> np.ndarray | tuple[np.ndarray, float | np.ndarray]:
+    """
+    h → -h（logit = λ·v + b → -(λ·v + b)）の対称性があるので、
+    λ の成分の和が正になるように符号をそろえる（表示・保存用）。
+    bias を渡したときは同じ符号を掛けた (weights, bias) の組を返す。
+    """
     total = weights.sum()
-    sign = np.sign(total) if total != 0 else 1.0
-    return weights * sign
+    sign = float(np.sign(total)) if total != 0 else 1.0
+    aligned_weights = weights * sign
+    if bias is None:
+        return aligned_weights
+    return aligned_weights, bias * sign

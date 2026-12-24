@@ -87,6 +87,7 @@ def train_rsmi(
     temperature_decay_rate: float = 5e-3,
     use_bias: bool = False,
     init_bias: float = 0.0,
+    learn_bias: bool | None = None,
     init_scale: float = 0.5,
     critic_kwargs: dict | None = None,
     ema_alpha: float = 0.01,
@@ -104,7 +105,9 @@ def train_rsmi(
     拡張オプション（既定値では 2 次元イジング版と同じ挙動・同じ乱数列になる）:
       temperature_schedule  "anneal"（start→end へ指数的に下げる）
                             | "paper"（Eq. B9: max(end, start·exp(-rate·t))、rate=temperature_decay_rate）
-      use_bias, init_bias   粗視化 λ·v + b のバイアス b を持つか（学習対象）
+      use_bias, init_bias   粗視化 λ·v + b のバイアス b を持つか（初期値 init_bias）
+      learn_bias            b を学習するか（None なら learn_filter と同じ。対照フィルタで
+                            λ を固定したまま閾値 b だけ学習するとき learn_filter=False, learn_bias=True）
       init_scale            λ のランダム初期化のスケール
       critic_kwargs         SeparableCritic の構造（embed_dim, hidden_h, hidden_e）
       ema_alpha             history.i_nce_ema の平滑化係数
@@ -113,6 +116,8 @@ def train_rsmi(
     """
     if temperature_schedule not in ("anneal", "paper"):
         raise ValueError(f"unknown temperature_schedule: {temperature_schedule}")
+    if learn_bias is None:
+        learn_bias = learn_filter
     device = torch.device(device) if device is not None else V.device
     V, E = V.to(device), E.to(device)
 
@@ -121,18 +126,23 @@ def train_rsmi(
 
     coarse_grainer = CoarseGrainer(V.shape[1], init_weights, init_scale=init_scale,
                                    use_bias=use_bias, init_bias=init_bias)
-    filter_params = [coarse_grainer.filter_weights]
+    coarse_grainer.filter_weights.requires_grad_(learn_filter)
+    trainable_filter_params = []
+    if learn_filter:
+        trainable_filter_params.append(coarse_grainer.filter_weights)
     if coarse_grainer.bias is not None:
-        filter_params.append(coarse_grainer.bias)
-    for param in filter_params:
-        param.requires_grad_(learn_filter)
+        coarse_grainer.bias.requires_grad_(learn_bias)
+        if learn_bias:
+            trainable_filter_params.append(coarse_grainer.bias)
+    use_relaxed_sampling = bool(trainable_filter_params)
+
     critic = SeparableCritic(n_h=1, n_e=E.shape[1], **(critic_kwargs or {}))
     coarse_grainer.to(device)
     critic.to(device)
 
     param_groups = [{"params": critic.parameters(), "lr": lr_critic}]
-    if learn_filter:
-        param_groups.append({"params": filter_params, "lr": lr_filter})
+    if trainable_filter_params:
+        param_groups.append({"params": trainable_filter_params, "lr": lr_filter})
     optimizer = torch.optim.Adam(param_groups)
 
     batches = iterate_minibatches(len(V), batch_size, batch_generator)
@@ -143,7 +153,7 @@ def train_rsmi(
         idx = next(batches)
         v, e = V[idx], E[idx]
 
-        if learn_filter:
+        if use_relaxed_sampling:
             # 温度を徐々に下げて、離散的な粗視化に近づけていく
             if temperature_schedule == "paper":
                 temperature = gumbel_temperature_paper(

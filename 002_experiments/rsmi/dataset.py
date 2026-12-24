@@ -91,15 +91,20 @@ def extract_v_e_pairs(
 # =============================================================================
 # 入力前処理（モデルの外で行い、モデルには前処理済みの配列だけを渡す）
 # =============================================================================
-def transform_inputs(x: np.ndarray, kind: str = "linear", scale: float = 1.0) -> np.ndarray:
+def transform_inputs(
+    x: np.ndarray,
+    kind: str = "linear",
+    scale: float = 1.0,
+    shift: float = 0.0,
+) -> np.ndarray:
     """
-    非負の整数（質量など）を含む入力を変換する。±1 スピンでは "linear" のままでよい。
+    非負の整数（質量など）を含む入力を変換する。±1 スピンでは既定値（恒等変換）のままでよい。
 
-      linear   : x / scale
-      log1p    : log(1 + x)（重い裾をもつ入力の外れ値を抑える）
+      linear   : (x - shift) / scale  （例：質量 m に shift=ρ, scale=ρ で平均引き (m - ρ)/ρ）
+      log1p    : log(1 + x)           （重い裾をもつ入力の外れ値を抑える）
     """
     if kind == "linear":
-        y = x / scale
+        y = (x - shift) / scale
     elif kind == "log1p":
         y = np.log1p(x)
     else:
