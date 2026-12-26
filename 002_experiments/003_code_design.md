@@ -103,8 +103,10 @@ Ref. 44 系の文献は「凝集率 1・チッピング率 w」の規約で臨�
 | 5 | `device` 引数（cuda があれば使用、なければ CPU） | `train_rsmi(device=None)`（None なら V と同じ）、`evaluate_infonce` はモデルのデバイスに合わせる | 済 |
 | 6 | critic 構造の切替（論文値 32 ユニット×2, 埋め込み 8） | `train_rsmi(critic_kwargs=dict(embed_dim, hidden_h, hidden_e))` | 済 |
 | 7 | λ の初期化スケール（§4.3） | `train_rsmi(init_scale=0.5)` | 済 |
-| 8 | 1D 窓の幾何と切り出し（§4） | `dataset.Geometry1D`, `dataset.extract_v_e_pairs_1d` | 未 |
-| 9 | 出力 k 次元の粗視化（A3） | `CoarseGrainer(n_h=1)` | 未（A3 実施時） |
+| 8 | 1D 窓の幾何と切り出し（§4） | `dataset.Geometry1D`, `dataset.extract_v_e_pairs_1d` | 済 |
+| 9 | 出力 k 次元の粗視化（A3） | `CoarseGrainer(n_h=1)`, `train_rsmi(n_h=1)` | 済 |
+| 10 | エポック単位の収束判定 Eq.(B10, B11) | `train_rsmi(steps_per_epoch, convergence_tol, convergence_alpha=0.5, min_steps)` | 済 |
+| 11 | 検証データによる critic の早期打ち切り（§5.3） | `train_rsmi(validation=(V_val, E_val), validate_every)`（最良時点の重みを復元） | 済 |
 
 * **回帰確認（rsmi/ を変更するたびに必須）**：`002_experiments/` で
   `python 002_run_2d_ising_sampling.py --outdir /tmp/002_check` を実行し、図 6 枚が [002_out/](002_out/) と**ピクセル単位で一致**すること、ログ（I_NCE・λ・結合定数）が経過秒数以外一致することを確認する（002 は CPU・シード固定で決定論的。拡張 1〜7 の実装後に一致を確認済み）。
@@ -235,7 +237,7 @@ class Geometry1D:
 * 並進対称性を使い、1 配位から `n_windows` 個のランダムなオフセット s を選んで `np.roll(config, −s)` 相当のインデックスで V・E を取る（周期境界）。
 * **反転対称性**（左右対称なダイナミクス）でデータ拡張可能（オプション、既定 off）。
 * 同一配位由来の窓が同じミニバッチに入ると InfoNCE の負例が独立でなくなるため、**全体シャッフル**＋「1 配位あたり n_windows を小さめ（≤4）」にする。
-* 学習 / テスト分割は**配位単位**で行う（窓単位で分けると同じ配位がリークする）。
+* 学習 / 検証 / テスト分割は**配位単位**で行う（窓単位で分けると同じ配位がリークする）。実装では同じチェーンの時間的に近い配位どうしも似ているため、**チェーン単位**（テスト 20%、検証 10%）で分ける。
 
 ### 4.3 入力前処理（整数・重い裾の質量への対応）
 イジング（±1）と違い、質量は 0〜L の非負整数で、凝縮相では O(L) の外れ値が出る。
@@ -243,10 +245,11 @@ class Geometry1D:
 | 入力 | 既定の変換 | 理由 |
 |------|------------|------|
 | V → 粗視化 Λ·v + b | `(m − ρ) / ρ`（平均引き線形変換） | 線形性を保って「最適フィルタ = V 内質量の平均」という Λ の解釈を維持しつつ、入力をゼロ平均化して初期値 `init_bias=0` が平均質量閾値 Σm = ρL_V に対応するようにし、学習初期の sigmoid 飽和を防ぐため |
-| E → critic | `log1p(m)` を特徴ごとに標準化（学習データの平均・標準偏差） | 凝縮体の巨大値で MLP が飽和・発散するのを防ぐ |
+| E → critic | `(m − ρ)/ρ` を特徴ごとに標準化（学習データの平均・標準偏差） | 低 w の RSMI を担う保存則の信号は Σ_E に**線形**に乗るため（§8.1）。標準化で凝縮体の巨大値による発散も抑えられる |
 
 * 変換は `rsmi.dataset.transform_inputs`（V 側は `kind="linear", scale=rho, shift=rho`）および `FeatureStandardizer`（標準化の統計量は学習データのみから求める）で行い、`--v-transform {linear,log1p}` / `--e-transform {linear,log1p}` で切替可能にし、アブレーション（A4）で結果の頑健性を確認。
 * 粗視化側を linear にしても sigmoid が飽和するだけで数値的には安全。初期化スケールは `train_rsmi(init_scale=0.5 / sqrt(L_V))` 程度に下げる。
+* **実装時の検証結果（E の既定を log1p → linear に変更した根拠）**：L=256・DEFAULT 設定、1 シードで I_hard を比較すると、E=log1p では w=0.05 で 0.017、w=1.0 で ≈0 nats（フィルタも非一様）、E=linear では 0.057 / 0.037 nats（フィルタはほぼ一様）。Σ_E だけを入力した critic では 0.107 nats となり、plug-in 推定 I(H;Σ_E)=0.109 nats（閾値 Σm≥9）とも一致したので、評価の仕組み自体は正しい。log1p だと Σ_E の線形構造が崩れ、critic が保存則の信号を学習できずに訓練データを暗記してしまう。
 
 ---
 
@@ -278,6 +281,7 @@ I_NCE = log K − CrossEntropy(F, diag)
 ### 5.3 RSMI の推定値（2 種類を両方記録）
 1. **論文方式**：学習終盤の I_NCE（ソフト h）の指数移動平均（`history.i_nce_ema` の最後の 10% ステップの平均）
 2. **保守的方式**：学習済みの **`(Λ, b)` の組を両方とも固定**し（`train_rsmi(..., learn_filter=False, init_weights=Λ, use_bias=True, init_bias=b)`）、ハード h=±1 で **critic を新規に学習**→独立なテスト配位で `evaluate_infonce` を評価。平均 ± 標準誤差。（※ `b` を渡し忘れると閾値がずれて I_hard が潰れるので注意）
+   * critic（n_e=232 入力の MLP）は数百ステップで訓練データを暗記し、テスト I_NCE が大きく負になる。そこで検証チェーンの I_NCE を `validate_every`（既定 25）ステップごとに測り、**最大時点の critic を採用**する（`train_rsmi(validation=..., validate_every=...)`）。テストデータは選択に使わない。
 
 Fig. 12b には (2) の「n_seeds 中の最大値」を主系列、(1) を補助線として両方重ねて表示し、訓練時推定とテスト評価の差も可視化する。
 
@@ -405,6 +409,6 @@ python 003_run_chipping_aggregation.py --ablation A1,A5   # アブレーショ�
 | E の範囲 | 系の残り全部 | Sec. II.A の定義「E forms the remainder of the system」および w=0 での保存則由来値（`≈0.11〜0.13 nats`）と論文値 `0.138 nats` の定量的一致（§8.1） |
 | H の成分数・種類 | 1 成分の二値 | Fig. 12b の値 < log 2 |
 | 粗視化のバイアス | あり（`use_bias=True`、対照フィルタは `learn_bias=True`） | 非負の質量に対し任意の二値化閾値（特に凝縮相の大質量側閾値）を表現するため |
-| 入力前処理 | V: 平均引き線形 `(m−ρ)/ρ`, E: log1p + 標準化 | V の線形解釈を保ちつつ `init_bias=0` での初期飽和を防ぎ、E の数値安定性を確保するため |
+| 入力前処理 | V: 平均引き線形 `(m−ρ)/ρ`, E: 線形 `(m−ρ)/ρ` + 標準化（log1p は A4） | V の線形解釈を保ち、`init_bias=0` での初期飽和を防ぐため。E は保存則の信号（Σ_E）を保つため線形にする（§4.3 の検証結果） |
 | 移動方向 | 左右どちらか一方を等確率 | 質量保存 |
 | サンプル数・学習ステップ | §3.4, §5.2 | Table II（dimer）からの類推 |

@@ -45,3 +45,76 @@ DEFAULT_SETTINGS = Settings(
     train_steps=5000, eval_steps=2000, batch_size=256,
     rg_lattice_size=128, rg_n_configs=200, rg_n_steps=4,
 )
+
+
+# =============================================================================
+# 003：1 次元チッピング・凝集模型（設計書 003_code_design.md §3.4, §4, §5.2）
+# =============================================================================
+W_C = 1.0 / 3.0  # ρ = 1 での転移点 w_c = 1 / ((1+ρ)^2 − 1)
+
+
+@dataclass
+class ChippingSettings:
+    # --- STEP 1：サンプリング ---
+    L: int                         # 格子サイズ
+    n_chains: int                  # 独立チェーン数 R
+    n_burn_in_low: int             # w < w_burn_threshold の burn-in スイープ数
+    n_burn_in_high: int            # w ≥ w_burn_threshold の burn-in スイープ数
+    n_samples: int                 # 1 つの w で保存する配位数
+    n_thin: int                    # 保存間隔（スイープ）
+    w_grid: tuple[float, ...]      # w スキャンの点
+    rho: float = 1.0
+    w_burn_threshold: float = 0.3
+    n_condensate_chains: int = 16  # 合流チェック用の init="condensate" チェーン数（w > 0.3）
+    # --- STEP 2：(V, B, E) ---
+    block_size: int = 8            # L_V
+    buffer_width: int = 8          # L_B
+    env_width: int | None = None   # None = 系の残り全部
+    n_windows: int = 4             # 1 配位あたりの窓数（≤ 4）
+    test_fraction: float = 0.2     # テストに回すチェーンの割合（チェーン＝配位単位で分割）
+    val_fraction: float = 0.1      # 検証（critic の早期打ち切り）に回すチェーンの割合
+    v_transform: str = "linear"
+    e_transform: str = "linear"   # log1p は A4 で比較（§4.3）
+    # --- STEP 3：学習 ---
+    batch_size: int = 400          # K
+    lr: float = 5e-3               # Λ・θ 共通
+    max_epochs: int = 50
+    convergence_tol: float = 1e-3  # |ΔI_epoch| ≤ tol（EMA α=0.5）で収束
+    eval_steps: int = 2000         # 固定フィルタで critic を新規学習する最大ステップ数
+    validate_every: int = 25       # 検証データで critic を評価する間隔（最良時点を採用）
+    n_seeds: int = 5
+    temperature_start: float = 0.75
+    temperature_end: float = 0.1
+    temperature_decay_rate: float = 5e-3
+    ema_alpha: float = 0.01
+    n_h: int = 1
+    paper_arch: bool = False
+    # --- 対照フィルタ・アブレーション ---
+    control_w_grid: tuple[float, ...] = (0.1, 0.33, 1.0)
+    control_bias_lr: float = 0.05
+    ablation_w_grid: tuple[float, ...] = (0.05, 0.33, 1.0)
+    ablation_n_seeds: int = 2
+    fig12a_w: tuple[float, ...] = (0.02, 0.33, 5.0)
+
+    def n_burn_in(self, w: float) -> int:
+        return self.n_burn_in_high if w >= self.w_burn_threshold else self.n_burn_in_low
+
+
+CHIPPING_QUICK = ChippingSettings(
+    L=64, n_chains=64, n_burn_in_low=1_000, n_burn_in_high=3_000, n_samples=1_000, n_thin=20,
+    w_grid=(0.05, 0.2, 0.33, 0.5, 1.0),
+    batch_size=200, max_epochs=40, eval_steps=500, n_seeds=2, ablation_n_seeds=1,
+)
+
+CHIPPING_DEFAULT = ChippingSettings(
+    L=256, n_chains=128, n_burn_in_low=5_000, n_burn_in_high=40_000, n_samples=8_000, n_thin=50,
+    w_grid=(0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.33, 0.36, 0.4, 0.5, 0.8, 1.0),
+)
+
+CHIPPING_PAPER = ChippingSettings(
+    L=256, n_chains=256, n_burn_in_low=10_000, n_burn_in_high=80_000, n_samples=20_000, n_thin=50,
+    w_grid=(0.0, 0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.33, 0.36, 0.4, 0.45, 0.5, 0.6, 0.8, 1.0),
+    eval_steps=3000,
+)
+
+CHIPPING_PRESETS = {"quick": CHIPPING_QUICK, "default": CHIPPING_DEFAULT, "paper": CHIPPING_PAPER}

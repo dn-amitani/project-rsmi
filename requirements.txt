@@ -4,6 +4,10 @@
 numpy>=1.24
 torch>=2.0
 matplotlib>=3.7
+# 003：チッピング・凝集模型の MC 内側ループを高速化（未導入なら numpy 版にフォールバック）
+numba
+# テスト（002_experiments/tests）
+pytest
  
 # 図中の日本語表示用（任意）。Python 3.12 以降では distutils の代わりに setuptools が必要
 japanize-matplotlib

@@ -89,6 +89,86 @@ def extract_v_e_pairs(
 
 
 # =============================================================================
+# 1 次元（リング）版：... E | B (L_B) | V (L_V) | B (L_B) | E ...
+# =============================================================================
+class Geometry1D:
+    """
+    周期境界の長さ L のリング上に V・B・E を置く（V の先頭サイトからの相対位置で表す）。
+
+      V : 0 .. L_V-1
+      B : L_V .. L_V+L_B-1  と  -L_B .. -1
+      E : env_width=None なら残り全部（L_V+L_B .. L-L_B-1）、
+          整数なら V の両側に幅 env_width ずつ（-L_B-env_width .. -L_B-1 と L_V+L_B .. L_V+L_B+env_width-1）
+    """
+
+    def __init__(self, L: int, block_size: int = 8, buffer_width: int = 8,
+                 env_width: int | None = None):
+        if env_width is None:
+            n_e = L - block_size - 2 * buffer_width
+        else:
+            n_e = 2 * env_width
+        if block_size < 1 or buffer_width < 0 or n_e < 1 or \
+                block_size + 2 * buffer_width + n_e > L:
+            raise ValueError(f"window does not fit into the ring: L={L}, L_V={block_size}, "
+                             f"L_B={buffer_width}, env_width={env_width}")
+        self.L = L
+        self.block_size = block_size
+        self.buffer_width = buffer_width
+        self.env_width = env_width
+
+        self.v_offsets = np.arange(block_size)
+        self.b_offsets = np.concatenate([np.arange(block_size, block_size + buffer_width),
+                                         np.arange(-buffer_width, 0)])
+        e_start = block_size + buffer_width
+        if env_width is None:
+            self.e_offsets = np.arange(e_start, L - buffer_width)
+        else:
+            self.e_offsets = np.concatenate([
+                np.arange(-buffer_width - env_width, -buffer_width),
+                np.arange(e_start, e_start + env_width),
+            ])
+        self.n_v = block_size
+        self.n_e = len(self.e_offsets)
+
+    def __repr__(self) -> str:
+        return (f"Geometry1D(L={self.L}, L_V={self.block_size}, L_B={self.buffer_width}, "
+                f"env_width={self.env_width}, n_e={self.n_e})")
+
+
+def extract_v_e_pairs_1d(
+    configs: np.ndarray,
+    geom: Geometry1D,
+    n_windows: int,
+    rng: np.random.Generator,
+    reflect: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    (n_configs, L) の配位から、ランダムなオフセット s の窓を n_windows 個ずつ取り、
+    (v, e) の組を切り出す（np.roll(config, -s) 相当のインデックス、周期境界）。
+    reflect=True なら各窓を確率 1/2 で左右反転する（反転対称性によるデータ拡張）。
+    戻り値は全体をシャッフルした V (N, n_v), E (N, n_e)（float32）。
+    """
+    n_configs, L = configs.shape
+    if L != geom.L:
+        raise ValueError(f"configs have L={L} but geometry has L={geom.L}")
+    starts = rng.integers(0, L, size=(n_configs, n_windows))
+    if reflect:
+        signs = np.where(rng.random((n_configs, n_windows)) < 0.5, -1, 1)
+    else:
+        signs = np.ones((n_configs, n_windows), dtype=int)
+    rows = np.arange(n_configs)[:, None, None]
+
+    def take(offsets):
+        idx = (starts[:, :, None] + signs[:, :, None] * offsets[None, None, :]) % L
+        return configs[rows, idx].reshape(n_configs * n_windows, len(offsets))
+
+    V = take(geom.v_offsets).astype(np.float32)
+    E = take(geom.e_offsets).astype(np.float32)
+    order = rng.permutation(len(V))
+    return V[order], E[order]
+
+
+# =============================================================================
 # 入力前処理（モデルの外で行い、モデルには前処理済みの配列だけを渡す）
 # =============================================================================
 def transform_inputs(

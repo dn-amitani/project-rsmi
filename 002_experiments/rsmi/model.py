@@ -24,29 +24,43 @@ class CoarseGrainer(nn.Module):
     """
 
     def __init__(self, n_v: int, init_weights=None, init_scale: float = 0.5,
-                 use_bias: bool = False, init_bias: float = 0.0):
+                 use_bias: bool = False, init_bias: float = 0.0, n_h: int = 1):
         super().__init__()
+        # n_h=1（既定）: λ の形は (n_v,)、h の形は (batch, 1)
+        # n_h>1         : λ の形は (n_v, n_h)、b の形は (n_h,)、h の形は (batch, n_h)
+        self.n_h = n_h
+        shape = (n_v,) if n_h == 1 else (n_v, n_h)
         if init_weights is None:
-            init = init_scale * torch.randn(n_v)
+            init = init_scale * torch.randn(*shape)
         else:
-            init = torch.as_tensor(init_weights, dtype=torch.float32).clone()
+            init = torch.as_tensor(init_weights, dtype=torch.float32).clone().reshape(shape)
         self.filter_weights = nn.Parameter(init)  # λ
         # バイアスは乱数を使わずに初期化する（use_bias=False の結果を変えないため）
-        self.bias = nn.Parameter(torch.tensor(float(init_bias))) if use_bias else None
+        if not use_bias:
+            self.bias = None
+        elif n_h == 1:
+            self.bias = nn.Parameter(torch.tensor(float(init_bias)))
+        else:
+            self.bias = nn.Parameter(torch.as_tensor(init_bias, dtype=torch.float32)
+                                     * torch.ones(n_h))
 
     def logits(self, v: torch.Tensor) -> torch.Tensor:
-        logits = v @ self.filter_weights  # (batch,)
+        logits = v @ self.filter_weights  # (batch,) または (batch, n_h)
         if self.bias is not None:
             logits = logits + self.bias
         return logits
 
+    def _as_h(self, h: torch.Tensor) -> torch.Tensor:
+        return h.unsqueeze(1) if self.n_h == 1 else h
+
     def sample_relaxed(self, v: torch.Tensor, temperature: float) -> torch.Tensor:
         """学習用：連続緩和した h ∈ (-1, 1) を返す。temperature → 0 で ±1 に近づく。"""
-        u = torch.rand(v.shape[0], device=v.device).clamp(1e-6, 1 - 1e-6)
+        noise_shape = (v.shape[0],) if self.n_h == 1 else (v.shape[0], self.n_h)
+        u = torch.rand(*noise_shape, device=v.device).clamp(1e-6, 1 - 1e-6)
         logistic_noise = torch.log(u) - torch.log1p(-u)  # Gumbel 2 個の差と同じ分布
         prob_up = torch.sigmoid((self.logits(v) + logistic_noise) / temperature)
         h = 2.0 * prob_up - 1.0  # (0, 1) → (-1, 1)
-        return h.unsqueeze(1)    # (batch, 1)
+        return self._as_h(h)     # (batch, n_h)
 
     @torch.no_grad()
     def sample_hard(self, v: torch.Tensor) -> torch.Tensor:
@@ -54,7 +68,7 @@ class CoarseGrainer(nn.Module):
         prob_up = torch.sigmoid(self.logits(v))
         is_up = (torch.rand_like(prob_up) < prob_up).float()
         h = 2.0 * is_up - 1.0
-        return h.unsqueeze(1)  # (batch, 1)
+        return self._as_h(h)  # (batch, n_h)
 
 
 # =============================================================================
@@ -98,9 +112,14 @@ def align_sign(
     h → -h（logit = λ·v + b → -(λ·v + b)）の対称性があるので、
     λ の成分の和が正になるように符号をそろえる（表示・保存用）。
     bias を渡したときは同じ符号を掛けた (weights, bias) の組を返す。
+    weights が (n_v, n_h) のときは出力成分（列）ごとに符号をそろえる。
     """
-    total = weights.sum()
-    sign = float(np.sign(total)) if total != 0 else 1.0
+    if weights.ndim == 2:
+        total = weights.sum(axis=0)
+        sign = np.where(total < 0, -1.0, 1.0)
+    else:
+        total = weights.sum()
+        sign = float(np.sign(total)) if total != 0 else 1.0
     aligned_weights = weights * sign
     if bias is None:
         return aligned_weights

@@ -68,6 +68,11 @@ class TrainingHistory:
     filter_weights: np.ndarray  # 各ステップのフィルタ λ（形は (steps, n_v)）
     i_nce_ema: np.ndarray | None = None  # I_NCE の指数移動平均
     bias: np.ndarray | None = None       # 各ステップのバイアス b（use_bias=True のときのみ）
+    epoch_i_nce: np.ndarray | None = None  # エポックごとの I_NCE の EMA（収束判定を使ったときのみ）
+    converged: bool | None = None          # 収束判定で打ち切ったか（収束判定を使ったときのみ）
+    val_steps: np.ndarray | None = None    # 検証データで評価したステップ（validation を使ったときのみ）
+    val_i_nce: np.ndarray | None = None    # 検証データ上の I_NCE（離散 h）
+    best_step: int | None = None           # 検証 I_NCE が最大だったステップ（このときの重みを返す）
 
 
 def train_rsmi(
@@ -92,6 +97,14 @@ def train_rsmi(
     critic_kwargs: dict | None = None,
     ema_alpha: float = 0.01,
     device: str | torch.device | None = None,
+    n_h: int = 1,
+    lr_bias: float | None = None,
+    steps_per_epoch: int | None = None,
+    convergence_tol: float | None = None,
+    convergence_alpha: float = 0.5,
+    min_steps: int = 0,
+    validation: tuple[torch.Tensor, torch.Tensor] | None = None,
+    validate_every: int = 0,
 ) -> tuple[CoarseGrainer, SeparableCritic, TrainingHistory]:
     """
     I_NCE をフィルタ Λ と critic θ の両方について Adam で最大化する。
@@ -112,6 +125,17 @@ def train_rsmi(
       critic_kwargs         SeparableCritic の構造（embed_dim, hidden_h, hidden_e）
       ema_alpha             history.i_nce_ema の平滑化係数
       device                学習に使うデバイス（None なら V と同じ）
+      n_h                   粗視化変数 h の成分数（既定 1）
+      lr_bias               b の学習率（None なら lr_filter）
+      steps_per_epoch, convergence_tol, convergence_alpha, min_steps
+                            エポック（steps_per_epoch ステップ）ごとの平均 I_NCE を
+                            EMA（係数 convergence_alpha）で平滑化し、min_steps 以降に
+                            |ΔI_epoch| ≤ convergence_tol となったら打ち切る（論文 Eq. B10, B11）。
+                            convergence_tol=None（既定）なら n_steps まで回す
+      validation, validate_every
+                            (V_val, E_val) を渡すと validate_every ステップごとに検証データで
+                            I_NCE（離散 h）を測り、最大だった時点の重み（Λ, b, critic）を復元して返す
+                            （critic の過学習＝訓練データの暗記に対する早期打ち切り）
     V・E は前処理（スケーリング・標準化など）済みのテンソルを渡すこと。
     """
     if temperature_schedule not in ("anneal", "paper"):
@@ -125,25 +149,37 @@ def train_rsmi(
     batch_generator = torch.Generator().manual_seed(seed)
 
     coarse_grainer = CoarseGrainer(V.shape[1], init_weights, init_scale=init_scale,
-                                   use_bias=use_bias, init_bias=init_bias)
+                                   use_bias=use_bias, init_bias=init_bias, n_h=n_h)
     coarse_grainer.filter_weights.requires_grad_(learn_filter)
     trainable_filter_params = []
     if learn_filter:
         trainable_filter_params.append(coarse_grainer.filter_weights)
+    bias_params = []
     if coarse_grainer.bias is not None:
         coarse_grainer.bias.requires_grad_(learn_bias)
         if learn_bias:
-            trainable_filter_params.append(coarse_grainer.bias)
-    use_relaxed_sampling = bool(trainable_filter_params)
+            if lr_bias is None:
+                trainable_filter_params.append(coarse_grainer.bias)
+            else:
+                bias_params.append(coarse_grainer.bias)
+    use_relaxed_sampling = bool(trainable_filter_params or bias_params)
 
-    critic = SeparableCritic(n_h=1, n_e=E.shape[1], **(critic_kwargs or {}))
+    critic = SeparableCritic(n_h=n_h, n_e=E.shape[1], **(critic_kwargs or {}))
     coarse_grainer.to(device)
     critic.to(device)
 
     param_groups = [{"params": critic.parameters(), "lr": lr_critic}]
     if trainable_filter_params:
         param_groups.append({"params": trainable_filter_params, "lr": lr_filter})
+    if bias_params:
+        param_groups.append({"params": bias_params, "lr": lr_bias})
     optimizer = torch.optim.Adam(param_groups)
+    use_convergence = convergence_tol is not None and steps_per_epoch
+    use_validation = validation is not None and validate_every > 0
+    val_steps, val_values = [], []
+    best_value, best_step, best_state = -math.inf, None, None
+    epoch_history: list[float] = []
+    converged = False
 
     batches = iterate_minibatches(len(V), batch_size, batch_generator)
     i_nce_history, temperature_history, weights_history, bias_history = [], [], [], []
@@ -177,15 +213,42 @@ def train_rsmi(
         temperature_history.append(temperature)
         weights_history.append(current_weights)
         if coarse_grainer.bias is not None:
-            bias_history.append(coarse_grainer.bias.item())
+            bias_value = coarse_grainer.bias.detach().cpu().numpy().copy()
+            bias_history.append(float(bias_value) if n_h == 1 else bias_value)
 
         if log_every and (step + 1) % log_every == 0:
             recent_mean = np.mean(i_nce_history[-log_every:])
             weights_str = np.array2string(current_weights, precision=2, suppress_small=True)
-            bias_str = f"  b={bias_history[-1]:.3f}" if bias_history else ""
+            bias_str = f"  b={np.round(bias_history[-1], 3)}" if bias_history else ""
             elapsed = time.time() - start_time
             print(f"    step {step + 1:5d}  I_NCE≈{recent_mean:.4f} nats  "
                   f"tau={temperature:.3f}  lambda={weights_str}{bias_str}  ({elapsed:.0f}s)")
+
+        if use_validation and ((step + 1) % validate_every == 0 or step + 1 == n_steps):
+            value, _ = evaluate_infonce(coarse_grainer, critic, validation[0], validation[1],
+                                        min(batch_size, len(validation[0])), n_repeat=2,
+                                        seed=seed + 7)
+            val_steps.append(step + 1)
+            val_values.append(value)
+            if value > best_value:
+                best_value, best_step = value, step + 1
+                best_state = ({k: v.clone() for k, v in coarse_grainer.state_dict().items()},
+                              {k: v.clone() for k, v in critic.state_dict().items()})
+
+        if use_convergence and (step + 1) % steps_per_epoch == 0:
+            epoch_mean = float(np.mean(i_nce_history[-steps_per_epoch:]))
+            previous = epoch_history[-1] if epoch_history else None
+            smoothed = epoch_mean if previous is None else \
+                convergence_alpha * epoch_mean + (1.0 - convergence_alpha) * previous
+            epoch_history.append(smoothed)
+            if previous is not None and step + 1 >= min_steps and \
+                    abs(smoothed - previous) <= convergence_tol:
+                converged = True
+                break
+
+    if best_state is not None:
+        coarse_grainer.load_state_dict(best_state[0])
+        critic.load_state_dict(best_state[1])
 
     i_nce_array = np.array(i_nce_history)
     history = TrainingHistory(
@@ -194,6 +257,11 @@ def train_rsmi(
         filter_weights=np.array(weights_history),
         i_nce_ema=exponential_moving_average(i_nce_array, ema_alpha),
         bias=np.array(bias_history) if bias_history else None,
+        epoch_i_nce=np.array(epoch_history) if use_convergence else None,
+        converged=converged if use_convergence else None,
+        val_steps=np.array(val_steps) if use_validation else None,
+        val_i_nce=np.array(val_values) if use_validation else None,
+        best_step=best_step,
     )
     return coarse_grainer, critic, history
 
