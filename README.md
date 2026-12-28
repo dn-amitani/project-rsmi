@@ -1,13 +1,23 @@
 # project-rsmi
 
 RSMI（Real-Space Mutual Information）法で「最適な粗視化（くりこみ）写像」を探す実験コード集。
-実験はすべて [002_experiments/](002_experiments/) にある。
+実験はすべて [002_experiments/](002_experiments/) にあり、実験ごとにディレクトリを分けている。
 
-| 番号 | 対象 | 入口スクリプト | 解説・設計書 |
-|------|------|----------------|--------------|
-| 001 | 1 次元イジング鎖（全状態列挙による厳密計算） | `001_rsmi_1d_ising_strict.py` | `001_rsmi_1d_ising_strict.md` |
-| 002 | 2 次元イジング模型（MC サンプリング + RSMI-NE） | `002_run_2d_ising_sampling.py` | `002_org_article.md` |
-| 003 | 1 次元チッピング・凝集模型（非平衡、論文 Fig. 12 の再現） | `003_run_chipping_aggregation.py` | `003_code_design.md` |
+| 番号 | ディレクトリ | 対象 | 入口スクリプト | 解説・設計書 |
+|------|--------------|------|----------------|--------------|
+| 001 | [ex01_1d_ising/](002_experiments/ex01_1d_ising/) | 1 次元イジング鎖（全状態列挙による厳密計算） | `001_rsmi_1d_ising_strict.py` | `001_rsmi_1d_ising_strict.md` |
+| 002 | [ex02_2d_ising/](002_experiments/ex02_2d_ising/) | 2 次元イジング模型（MC サンプリング + RSMI-NE） | `002_run_2d_ising_sampling.py` | `002_org_article.md` |
+| 003 | [ex03_chipping/](002_experiments/ex03_chipping/) | 1 次元チッピング・凝集模型（非平衡、論文 Fig. 12 の再現） | `003_1_*.py`（ダイナミクス）, `003_2_run_rsmi_in_chipping.py`（RSMI） | `003_0_code_design.md`, `003_1_dynamics_guide.md`, `003_2_rsmi_guide.md` |
+
+```
+002_experiments/
+├── pyproject.toml   # 共通パッケージ rsmi/ を編集可能インストールするための設定
+├── rsmi/            # 002・003 が共有するパッケージ（サンプリング・モデル・学習・図）
+├── tests/           # rsmi/ のテスト
+├── ex01_1d_ising/
+├── ex02_2d_ising/   # out/ にリポジトリ管理の図
+└── ex03_chipping/   # out/ に生成物（MC キャッシュ・図・CSV。git 管理外）
+```
 
 ---
 
@@ -20,11 +30,13 @@ cd project-rsmi
 uv pip install --python .venv/bin/python -r requirements.txt
 ```
 
-以降のコマンドはすべて `002_experiments/` で実行する。002・003 は同じディレクトリの `rsmi/` パッケージを import するため。
+`requirements.txt` の最後の行 `-e ./002_experiments` で、共通パッケージ `002_experiments/rsmi/` が `.venv` に編集可能インストールされる（`rsmi/` を編集すれば再インストールなしで反映される）。そのため各実験のスクリプトは、どのディレクトリから実行しても `import rsmi` できる。`rsmi` だけを入れ直すときは次のようにする。
 
 ```bash
-cd 002_experiments
+uv pip install --python .venv/bin/python -e ./002_experiments
 ```
+
+以降のコマンドは、それぞれの実験ディレクトリ（`002_experiments/ex0*/`）で実行する。出力先 `--outdir` を省略したときは、カレントディレクトリではなくスクリプトのあるディレクトリが基準になる。
 
 ---
 
@@ -33,7 +45,8 @@ cd 002_experiments
 ### 動かし方
 
 ```bash
-../.venv/bin/python 001_rsmi_1d_ising_strict.py
+cd 002_experiments/ex01_1d_ising
+../../.venv/bin/python 001_rsmi_1d_ising_strict.py
 ```
 
 * 引数はない。設定（K=0.6、片側のバッファ 1、片側の環境 3）はスクリプト末尾の `if __name__ == "__main__":` で変える。
@@ -69,15 +82,16 @@ cd 002_experiments
 ### 動かし方
 
 ```bash
-../.venv/bin/python 002_run_2d_ising_sampling.py --outdir 002_out   # 標準設定（CPU で数分〜十数分）
-../.venv/bin/python 002_run_2d_ising_sampling.py --quick            # 動作確認用の軽量設定
-../.venv/bin/python 002_run_2d_ising_sampling.py --show             # 図を画面にも表示
+cd 002_experiments/ex02_2d_ising
+../../.venv/bin/python 002_run_2d_ising_sampling.py --outdir out    # 標準設定（CPU で数分〜十数分）
+../../.venv/bin/python 002_run_2d_ising_sampling.py --quick         # 動作確認用の軽量設定
+../../.venv/bin/python 002_run_2d_ising_sampling.py --show          # 図を画面にも表示
 ```
 
 | 引数 | 既定値 | 内容 |
 |------|--------|------|
-| `--outdir` | `rsmi_out` | 図の保存先。リポジトリに入っている結果は `002_out/` |
-| `--quick` | off | 格子・サンプル数・学習ステップを減らす（`rsmi/config.py` の `QUICK_SETTINGS`） |
+| `--outdir` | `ex02_2d_ising/rsmi_out` | 図の保存先。リポジトリに入っている結果は `ex02_2d_ising/out/` |
+| `--quick` | off | 格子・サンプル数・学習ステップを減らす（`002_experiments/rsmi/config.py` の `QUICK_SETTINGS`） |
 | `--seed` | 0 | 乱数シード。CPU ではシードが同じなら結果も完全に同じになる |
 | `--show` | off | 図をウィンドウにも表示する |
 
@@ -112,21 +126,32 @@ cd 002_experiments
 
 ### 回帰確認（`rsmi/` を変更したとき）
 
-002 は CPU・シード固定で決定論的に動く。共有パッケージ `rsmi/` を変更したら、図がリポジトリの `002_out/` とピクセル単位で一致することを確認する。
+002 は CPU・シード固定で決定論的に動く。共有パッケージ `rsmi/` を変更したら、図がリポジトリの `ex02_2d_ising/out/` とピクセル単位で一致することを確認する。
 
 ```bash
-../.venv/bin/python 002_run_2d_ising_sampling.py --outdir /tmp/002_check
-for f in 002_out/*.png; do cmp -s "$f" "/tmp/002_check/$(basename "$f")" && echo "SAME $f" || echo "DIFF $f"; done
+cd 002_experiments/ex02_2d_ising
+../../.venv/bin/python 002_run_2d_ising_sampling.py --outdir /tmp/002_check
+for f in out/*.png; do cmp -s "$f" "/tmp/002_check/$(basename "$f")" && echo "SAME $f" || echo "DIFF $f"; done
 ```
 
 ---
 
 ## 003：1 次元チッピング・凝集模型
 
-設計・実行方法・出力物は [002_experiments/003_code_design.md](002_experiments/003_code_design.md) を参照。
+設計は [003_0_code_design.md](002_experiments/ex03_chipping/003_0_code_design.md)、ダイナミクスの解説は [003_1_dynamics_guide.md](002_experiments/ex03_chipping/003_1_dynamics_guide.md)、RSMI の実行方法と結果は [003_2_rsmi_guide.md](002_experiments/ex03_chipping/003_2_rsmi_guide.md) を参照。
 
 ```bash
-../.venv/bin/python 003_run_chipping_aggregation.py --quick         # 動作確認（1〜数分）
-../.venv/bin/python 003_visualize_chipping_dynamics.py --quick      # ダイナミクスの可視化
-../.venv/bin/python -m pytest tests -q                              # テスト
+cd 002_experiments/ex03_chipping
+../../.venv/bin/python 003_1_check_chipping_physics.py                              # シミュレータの物理チェック
+../../.venv/bin/python 003_1_visualize_chipping_dynamics.py --quick                 # ダイナミクスの可視化（out/dynamics/）
+../../.venv/bin/python 003_2_run_rsmi_in_chipping.py --quick --outdir out/rsmi_quick # RSMI の動作確認（数分）
+```
+
+---
+
+## テスト
+
+```bash
+cd 002_experiments
+../.venv/bin/python -m pytest tests -q
 ```

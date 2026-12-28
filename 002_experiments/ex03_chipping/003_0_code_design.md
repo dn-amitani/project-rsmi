@@ -2,7 +2,7 @@
 
 対象論文: D. E. Gökmen, Z. Ringel, S. D. Huber, M. Koch-Janusz,
 "Symmetries and phase diagrams with real-space mutual information neural estimation", arXiv:2103.16887 (2021)
-参照実装: [002_run_2d_ising_sampling.py](002_run_2d_ising_sampling.py) と [rsmi/](rsmi/)（2 次元イジング版。本実験でも `rsmi/` をそのまま拡張・再利用する）
+参照実装: [002_run_2d_ising_sampling.py](../ex02_2d_ising/002_run_2d_ising_sampling.py) と [rsmi/](../rsmi/)（2 次元イジング版。本実験でも `rsmi/` をそのまま拡張・再利用する）
 
 ---
 
@@ -64,16 +64,20 @@ Ref. 44 系の文献は「凝集率 1・チッピング率 w」の規約で臨�
 
 ## 2. 全体アーキテクチャ
 
-002（2 次元イジング）と同じ `002_experiments/` に置き、**共有パッケージ [rsmi/](rsmi/) を拡張して再利用**する（`rsmi_neq/` のような複製パッケージは作らない）。
+002（2 次元イジング）と同じ `002_experiments/` の下の `ex03_chipping/` に置き、**共有パッケージ [rsmi/](../rsmi/) を拡張して再利用**する（`rsmi_neq/` のような複製パッケージは作らない）。
 
 ```
 002_experiments/
-├── 003_code_design.md                  ← 本書
-├── 003_run_chipping_aggregation.py     ← 入口（引数解析・STEP 実行・図保存）。002_run_2d_ising_sampling.py と同じ構成
-├── 003_visualize_chipping_dynamics.py  ← 【新規】ダイナミクスの可視化の入口（§3.5）。RSMI の学習はしない
-├── 002_run_2d_ising_sampling.py        ← 002 の入口（回帰確認に使う。変更しない）
-├── 002_out/                            ← 002 の出力（回帰確認の基準）
-├── 003_out/                            ← 生成物（.gitignore 対象: cache/*.npz, PNG, CSV）
+├── pyproject.toml               ← rsmi/ を編集可能インストールする設定（各 ex0*/ から import rsmi できるようにする）
+├── ex02_2d_ising/
+│   ├── 002_run_2d_ising_sampling.py ← 002 の入口（回帰確認に使う。変更しない）
+│   └── out/                     ← 002 の出力（回帰確認の基準）
+├── ex03_chipping/
+│   ├── 003_0_code_design.md     ← 本書
+│   ├── 003_1_*.py, 003_1_dynamics_guide.md ← ダイナミクスの可視化（§3.5）と物理チェック。RSMI の学習はしない
+│   ├── 003_2_run_rsmi_in_chipping.py ← RSMI の入口（引数解析・STEP 実行・図保存）。002_run_2d_ising_sampling.py と同じ構成
+│   ├── 003_2_rsmi_guide.md      ← RSMI の実行方法と結果の読み方
+│   └── out/                     ← 生成物（.gitignore 対象: cache/*.npz, PNG, CSV）
 ├── rsmi/
 │   ├── __init__.py
 │   ├── config.py                ← 【拡張】ChippingSettings と QUICK / DEFAULT / PAPER の 3 プリセットを追加
@@ -90,8 +94,8 @@ Ref. 44 系の文献は「凝集率 1・チッピング率 w」の規約で臨�
 ```
 
 ### 2.1 既存実装との関係（再利用方針）
-* [model.py](rsmi/model.py) の `CoarseGrainer`（Gumbel-sigmoid による二値 h）と `SeparableCritic`（f(h,e)=u(h)·w(e)）、[training.py](rsmi/training.py) の `infonce_loss` / `train_rsmi` / `evaluate_infonce` は**系に依存しない**（入力は (サンプル数, n_v) と (サンプル数, n_e) のテンソルのみ）。
-* 入口スクリプトと `rsmi/` は同じ `002_experiments/` にあるので `from rsmi.xxx import ...` でそのまま import できる。**コピーせず、元のモジュールに後方互換な引数を追加して拡張**する。
+* [model.py](../rsmi/model.py) の `CoarseGrainer`（Gumbel-sigmoid による二値 h）と `SeparableCritic`（f(h,e)=u(h)·w(e)）、[training.py](../rsmi/training.py) の `infonce_loss` / `train_rsmi` / `evaluate_infonce` は**系に依存しない**（入力は (サンプル数, n_v) と (サンプル数, n_e) のテンソルのみ）。
+* `rsmi/` は `002_experiments/pyproject.toml` で `.venv` に編集可能インストールしてあるので、入口スクリプトは `from rsmi.xxx import ...` でそのまま import できる。**コピーせず、元のモジュールに後方互換な引数を追加して拡張**する。
 * 後方互換の約束：**追加引数はすべて既定値で 002 と同じ挙動・同じ乱数消費**にする（例：バイアスは乱数を使わずに 0 で初期化）。
 
 | # | 拡張内容 | 場所 / 引数 | 状態 |
@@ -109,8 +113,8 @@ Ref. 44 系の文献は「凝集率 1・チッピング率 w」の規約で臨�
 | 11 | 検証データによる critic の早期打ち切り（§5.3） | `train_rsmi(validation=(V_val, E_val), validate_every)`（最良時点の重みを復元） | 済 |
 | 12 | 非負整数の粗視化変数 h（§5.4、A7） | `CoarseGrainer(n_levels=None, level_offset, level_scale, ordinal_form="quadratic"\|"free")`, `train_rsmi(n_levels=..., ...)`, `model.ordinal_bias_init`, `model.align_ordinal` | 済 |
 
-* **回帰確認（rsmi/ を変更するたびに必須）**：`002_experiments/` で
-  `python 002_run_2d_ising_sampling.py --outdir /tmp/002_check` を実行し、図 6 枚が [002_out/](002_out/) と**ピクセル単位で一致**すること、ログ（I_NCE・λ・結合定数）が経過秒数以外一致することを確認する（002 は CPU・シード固定で決定論的。拡張 1〜7 と 12 の実装後に一致を確認済み）。
+* **回帰確認（rsmi/ を変更するたびに必須）**：`ex02_2d_ising/` で
+  `python 002_run_2d_ising_sampling.py --outdir /tmp/002_check` を実行し、図 6 枚が [ex02_2d_ising/out/](../ex02_2d_ising/out/) と**ピクセル単位で一致**すること、ログ（I_NCE・λ・結合定数）が経過秒数以外一致することを確認する（002 は CPU・シード固定で決定論的。拡張 1〜7 と 12 の実装後に一致を確認済み）。
 
 ---
 
@@ -138,7 +142,7 @@ def simulate_chipping(
   ```
   であり、L=256 では w=1.0 で **約 16,400 スイープ**、w=0.40 で **約 28,700 スイープ**を要する（数千スイープでは複数クラスタが残った緩和途中の状態になる）。
 * **高速化（numba を標準推奨）**：L=256 で `n_burn_in >= 40,000` スイープを実用時間（1 w あたり数秒）で回すため、`numba` の `@njit` 版内側ループ（チェーン×試行の二重ループ）を標準推奨とする（requirements に追記。未導入環境では numpy 版へフォールバックし、長いスイープ数に対する所要時間の注意を表示する）。
-* 生成配位は `003_out/cache/chipping_L{L}_w{w:.3f}_seed{seed}.npz` にキャッシュ（再実行時に再利用）。
+* 生成配位は `out/cache/chipping_L{L}_w{w:.3f}_seed{seed}.npz` にキャッシュ（再実行時に再利用）。
 
 ### 3.3 定常性・相関時間のチェック（ログ出力）
 * 観測量：`p(0)`, `⟨max_i m_i⟩/L`（凝縮体分率）, 2 点相関 C(r)=⟨m_i m_{i+r}⟩−ρ²
@@ -155,7 +159,7 @@ def simulate_chipping(
 w グリッド（DEFAULT）：`[0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.33, 0.36, 0.4, 0.5, 0.8, 1.0]`
 （論文 Fig. 12b の点の配置にならい、w_c=1/3 近傍を密にする）
 
-### 3.5 ダイナミクスの可視化（別スクリプト `003_visualize_chipping_dynamics.py`）
+### 3.5 ダイナミクスの可視化（別スクリプト `003_1_visualize_chipping_dynamics.py`）
 
 目的：学習用の配位（時間的に間引いた定常サンプル）だけでは見えない「系が時間とともにどう動くか」を目で確認する。特に次の 3 点を確かめる。
 (a) 低 w では質量が平らに揺らぐだけ、高 w では凝縮体がランダムウォークしながら合体していく、という相の違い
@@ -165,7 +169,7 @@ w グリッド（DEFAULT）：`[0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.33, 0.36
 #### 3.5.1 RSMI 本体と分ける理由
 * RSMI 側は「定常状態から間引いたサンプル」を大量に作ってキャッシュする。可視化側は「1〜数本のチェーンの時系列全体」を細かく記録する。必要なデータの形が違う。
 * 可視化は学習を伴わず数十秒で終わる。RSMI の実行（数十分〜数時間）とは独立に、何度でも試せるようにする。
-* キャッシュ（`003_out/cache/`）には読み書きしない。乱数シードも RSMI 側とは独立にする。
+* キャッシュ（`out/cache/`）には読み書きしない。乱数シードも RSMI 側とは独立にする。
 
 #### 3.5.2 シミュレータ側の共通化（`rsmi/chipping.py`）
 更新規則（§1.3 のランダム逐次更新）は 1 か所だけに実装し、学習データ生成と可視化の両方から呼ぶ。
@@ -192,7 +196,7 @@ def make_initial_state(L, rho, R, kind: str, rng) -> np.ndarray   # "uniform" | 
 * `n_attempts` を試行単位にしておくと、ミクロ表示（下の V4）で `n_attempts=1` を繰り返し、1 回の動きごとの変化を取り出せる。イベントログ用の別実装は不要になる。
 * numba 版の内側ループ（§3.2）も `advance` の中に置く。
 
-#### 3.5.3 図・動画の仕様（出力先 `003_out/dynamics/`）
+#### 3.5.3 図・動画の仕様（出力先 `out/dynamics/`）
 | ID | ファイル | 内容 | 何が見えるか |
 |----|----------|------|--------------|
 | V1 | `kymograph_short.png` | 時空図。横軸がサイト i、縦軸が時間（最初の約 500 スイープを毎スイープ記録）、色が log1p(m_i)。w ごとにパネルを横に並べる | 初期の一様状態から、低 w では平らな揺らぎ、高 w では小さな塊が生まれて動き始める様子 |
@@ -207,11 +211,11 @@ def make_initial_state(L, rho, R, kind: str, rng) -> np.ndarray   # "uniform" | 
 
 #### 3.5.4 CLI
 ```bash
-cd 002_experiments
-python 003_visualize_chipping_dynamics.py --quick                 # L=64, 3,000 スイープ, w=0.05,1/3,1.0,5.0（数秒〜十数秒）
-python 003_visualize_chipping_dynamics.py                         # L=256, 40,000 スイープ（numba 推奨）
-python 003_visualize_chipping_dynamics.py --w 0.1,0.4 --gif --show
-# 共通: --L, --rho, --sweeps, --chains R, --seed, --outdir（既定 003_out/dynamics）
+cd 002_experiments/ex03_chipping
+python 003_1_visualize_chipping_dynamics.py --quick                 # L=64, 3,000 スイープ, w=0.05,1/3,1.0,5.0（数秒〜十数秒）
+python 003_1_visualize_chipping_dynamics.py                         # L=256, 40,000 スイープ（numba 推奨）
+python 003_1_visualize_chipping_dynamics.py --w 0.1,0.4 --gif --show
+# 共通: --L, --rho, --sweeps, --chains R, --seed, --outdir（既定 out/dynamics）
 ```
 
 ---
@@ -319,7 +323,7 @@ for w in w_grid:
         I_soft = EMA(hist)
         I_hard = evaluate_fixed_filter(Λ, b, V_tr, E_tr, V_te, E_te)
     record(w, best seed の I, (Λ, b), 全シードの分布)
-save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard_sem, bias, uniformity(Λ), ...)
+save CSV: out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard_sem, bias, uniformity(Λ), ...)
 ```
 
 ### 6.1 フィルタの一様性の定量化（G3）
@@ -376,7 +380,7 @@ save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard
 
 ---
 
-## 10. 出力物（`003_out/`）
+## 10. 出力物（`out/`）
 
 | ファイル | 内容 |
 |----------|------|
@@ -387,19 +391,19 @@ save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard
 | `fig_ablation_*.png` | A1–A7 の結果 |
 | `fig_observables.png` | ⟨max m⟩/L, p(0), C(r) の w 依存（物理側の参照） |
 | `rsmi_vs_w.csv` | 数値結果一式 |
-| `dynamics/*.png`, `dynamics/*.gif` | ダイナミクスの可視化 V1〜V5（§3.5）。`003_visualize_chipping_dynamics.py` で生成 |
+| `dynamics/*.png`, `dynamics/*.gif` | ダイナミクスの可視化 V1〜V5（§3.5）。`003_1_visualize_chipping_dynamics.py` で生成 |
 
 ---
 
 ## 11. CLI と実行時間の目安
 
 ```bash
-cd 002_experiments
-python 003_run_chipping_aggregation.py --quick            # 動作確認（数分）
-python 003_run_chipping_aggregation.py                    # DEFAULT（numba 推奨、CPU で 1〜2 時間程度を想定）
-python 003_run_chipping_aggregation.py --preset paper     # 論文規模（numba 推奨、数時間）
-python 003_run_chipping_aggregation.py --ablation A1,A5   # アブレーション指定
-# 共通: --seed, --outdir（既定 003_out）, --device {cpu,cuda}, --w-grid 0,0.1,0.33,1 --n-seeds 5 --no-cache
+cd 002_experiments/ex03_chipping
+python 003_2_run_rsmi_in_chipping.py --quick            # 動作確認（数分）
+python 003_2_run_rsmi_in_chipping.py                    # DEFAULT（numba 推奨、CPU で 1〜2 時間程度を想定）
+python 003_2_run_rsmi_in_chipping.py --preset paper     # 論文規模（numba 推奨、数時間）
+python 003_2_run_rsmi_in_chipping.py --ablation A1,A5   # アブレーション指定
+# 共通: --seed, --outdir（既定 out）, --device {cpu,cuda}, --w-grid 0,0.1,0.33,1 --n-seeds 5 --no-cache
 ```
 
 時間配分の見積り（DEFAULT, CPU）：サンプリングは numba 利用で 1 w あたり数秒〜数十秒（w≥0.3 は 40,000 スイープのため numpy のみだと十数分かかる）、学習 1 シードあたり 1〜2 分（K=400, n_e=232, 数千ステップ）× 5 シード × 13 点。
@@ -408,9 +412,9 @@ python 003_run_chipping_aggregation.py --ablation A1,A5   # アブレーショ�
 
 ## 12. 実装順序（マイルストーン）
 
-0. **（済）** `rsmi/model.py` / `rsmi/training.py` / `rsmi/dataset.py` を後方互換で拡張（§2.1 の 1〜7）→ 002 を再実行し `002_out/` と一致することを確認
+0. **（済）** `rsmi/model.py` / `rsmi/training.py` / `rsmi/dataset.py` を後方互換で拡張（§2.1 の 1〜7）→ 002 を再実行し `ex02_2d_ising/out/` と一致することを確認
 1. `rsmi/chipping.py`（make_initial_state / advance / run_trajectory / simulate_chipping）+ テスト 1, 2, 5
-   → `003_visualize_chipping_dynamics.py --quick` で V1〜V4 を出し、更新規則・相の違い・合流時刻を確認したうえで §3.4 の n_burn_in を確定
+   → `003_1_visualize_chipping_dynamics.py --quick` で V1〜V4 を出し、更新規則・相の違い・合流時刻を確認したうえで §3.4 の n_burn_in を確定
    → `fig12a` と `fig_observables` を出し、w_c≈1/3 の物理を確認
 2. `rsmi/dataset.py` に Geometry1D を追加 + テスト 3
 3. 拡張済みの `train_rsmi` でテスト 4（InfoNCE の健全性）
@@ -418,7 +422,7 @@ python 003_run_chipping_aggregation.py --ablation A1,A5   # アブレーショ�
 5. w スキャンで `fig12b` → G2, G3 を判定
 6. アブレーション A1–A6
 
-※ `rsmi/` の共有モジュール（model / training / dataset / config）を変更したら、その都度 §2.1 の回帰確認（002 の再実行と `002_out/` との比較）を行う。
+※ `rsmi/` の共有モジュール（model / training / dataset / config）を変更したら、その都度 §2.1 の回帰確認（002 の再実行と `ex02_2d_ising/out/` との比較）を行う。
 
 ---
 

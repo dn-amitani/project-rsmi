@@ -17,11 +17,11 @@ RSMI-NE チュートリアル：2次元イジング模型で「最適な粗視�
 記号と変数名の対応
   V（注目ブロック）, B（バッファ）, E（環境）, λ → filter_weights, H（粗視化スピン）
 
-実行例（002_experiments/ で実行）:
-    python 002_run_2d_ising_sampling.py --outdir 002_out   # 標準設定（CPU で数分）
+実行例（ex02_2d_ising/ で実行）:
+    python 002_run_2d_ising_sampling.py --outdir out       # 標準設定（CPU で数分）
     python 002_run_2d_ising_sampling.py --quick            # 動作確認用の軽量設定
     python 002_run_2d_ising_sampling.py --show             # 図を画面にも表示
-図は --outdir（既定 ./rsmi_out/）に PNG で保存されます。
+図は --outdir（既定はこのファイルと同じディレクトリの rsmi_out/）に PNG で保存されます。
 """
 
 import argparse
@@ -76,7 +76,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="RSMI-NE tutorial on the 2D Ising model")
     parser.add_argument("--quick", action="store_true", help="軽量設定で動作確認")
     parser.add_argument("--show", action="store_true", help="図を画面に表示する")
-    parser.add_argument("--outdir", default="rsmi_out")
+    parser.add_argument("--outdir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "rsmi_out"))
     parser.add_argument("--seed", type=int, default=0)
     return parser.parse_args()
 
@@ -123,7 +123,7 @@ def main() -> None:
     plot_coupling_flow(flows, temperature_ratios, n_levels, args.outdir)
     plot_critical_correlation(flows[1.00], block_size, settings.rg_lattice_size, args.outdir)
 
-    print(f"\nDone. Figures saved in ./{args.outdir}/")
+    print(f"\nDone. Figures saved in {args.outdir}/")
     print(HOW_TO_READ)
     if args.show:
         plt.show()

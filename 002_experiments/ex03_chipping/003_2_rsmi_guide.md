@@ -2,10 +2,10 @@
 
 対象コード：
 * [003_2_run_rsmi_in_chipping.py](003_2_run_rsmi_in_chipping.py)：入口（STEP 1〜4 とアブレーションを実行し、図と CSV を保存）
-* [rsmi/experiment_chipping.py](rsmi/experiment_chipping.py)：STEP 1〜4 の本体（サンプリング、(V,B,E) の切り出し、学習、評価、対照フィルタ）
-* [rsmi/model.py](rsmi/model.py)・[rsmi/training.py](rsmi/training.py)：粗視化 Λ、critic、InfoNCE、学習ループ（2 次元イジング版と共通）
-* [rsmi/dataset.py](rsmi/dataset.py)：リング上の V・B・E の幾何（`Geometry1D`）と入力前処理
-* [rsmi/plots_chipping.py](rsmi/plots_chipping.py)：図
+* [rsmi/experiment_chipping.py](../rsmi/experiment_chipping.py)：STEP 1〜4 の本体（サンプリング、(V,B,E) の切り出し、学習、評価、対照フィルタ）
+* [rsmi/model.py](../rsmi/model.py)・[rsmi/training.py](../rsmi/training.py)：粗視化 Λ、critic、InfoNCE、学習ループ（2 次元イジング版と共通）
+* [rsmi/dataset.py](../rsmi/dataset.py)：リング上の V・B・E の幾何（`Geometry1D`）と入力前処理
+* [rsmi/plots_chipping.py](../rsmi/plots_chipping.py)：図
 
 前提：模型そのもの（更新規則、相転移、緩和）は [003_1_dynamics_guide.md](003_1_dynamics_guide.md) で確認済みとする。
 設計の詳細は [003_0_code_design.md](003_0_code_design.md)、元論文は Gökmen, Ringel, Huber, Koch-Janusz,
@@ -19,11 +19,11 @@
 ## 1. 準備
 
 ```bash
-cd 002_experiments
-../.venv/bin/python -c "import numba, torch"   # numba があるとサンプリングが数十倍速い
+cd 002_experiments/ex03_chipping
+../../.venv/bin/python -c "import numba, torch"   # numba があるとサンプリングが数十倍速い
 ```
 
-venv に pip が無い場合は `uv pip install --python ../.venv/bin/python numba` で入れる。
+venv に pip が無い場合は `uv pip install --python ../../.venv/bin/python numba` で入れる。
 GPU は不要（以下の時間はすべて 8 コア CPU の実測）。
 
 ---
@@ -33,7 +33,7 @@ GPU は不要（以下の時間はすべて 8 コア CPU の実測）。
 ### ステップ 1：Quick で一通り動かす（約 1.5 分）
 
 ```bash
-../.venv/bin/python 003_2_run_rsmi_in_chipping.py --quick --outdir 003_out/rsmi_quick
+../../.venv/bin/python 003_2_run_rsmi_in_chipping.py --quick --outdir out/rsmi_quick
 ```
 
 Quick は L=64、w = 0.05 / 0.2 / 0.33 / 0.5 / 1.0、各 w で学習 2 本（シード 2 個）。
@@ -51,8 +51,8 @@ L_V=8、L_B=8、E は「系の残り全部」（n_e = 64 − 8 − 16 = 40 サ�
 ### ステップ 2：幾何を変えて原理を確かめる（約 2 分）
 
 ```bash
-../.venv/bin/python 003_2_run_rsmi_in_chipping.py --quick --skip-controls --ablation A1,A2,A5 \
-    --outdir 003_out/rsmi_quick
+../../.venv/bin/python 003_2_run_rsmi_in_chipping.py --quick --skip-controls --ablation A1,A2,A5 \
+    --outdir out/rsmi_quick
 ```
 
 A1 はバッファ幅 L_B、A2 はブロック幅 L_V、A5 は E の取り方（残り全部か、幅 16 の殻か）を変える。
@@ -62,7 +62,7 @@ w は 0.05 / 0.33 / 1.0 の 3 点、学習は各 1 本。ステップ 1 と同�
 ### ステップ 3：論文と同じ幾何で回す（約 25 分）
 
 ```bash
-../.venv/bin/python 003_2_run_rsmi_in_chipping.py --outdir 003_out/rsmi_default
+../../.venv/bin/python 003_2_run_rsmi_in_chipping.py --outdir out/rsmi_default
 ```
 
 DEFAULT は L=256、L_V=8、L_B=8、n_e=232（論文 Fig. 12b と同じ L と L_B）、w は 13 点、学習は各 5 本。
@@ -122,7 +122,7 @@ I_Λ(H : E) = Σ p(h, e) log [ p(h, e) / (p(h) p(e)) ]        （論文 Eq. 1）
 ```
 ミニバッチ (h_1, e_1), ..., (h_K, e_K)（同じ配位から取った組）
 点数行列  F_ij = f_Θ(h_i, e_j) = u(h_i) · w(e_j)       （分離型 critic、論文 Eq. 11）
-I_NCE = log K − CrossEntropy(F, 正解 = 対角)            （[infonce_loss](rsmi/training.py)）
+I_NCE = log K − CrossEntropy(F, 正解 = 対角)            （[infonce_loss](../rsmi/training.py)）
 ```
 
 第 j 列は「e_j の本当の相手 h はどれか」を K 個の候補から当てるクイズで、その平均正答の度合いが I_NCE である。
@@ -134,7 +134,7 @@ h と e が独立なら当てようがなく I_NCE ≈ 0、強く結びついて
 
 ### 3.3 粗視化 Λ：線形フィルタ + 閾値 + Gumbel-sigmoid
 
-[CoarseGrainer](rsmi/model.py) は
+[CoarseGrainer](../rsmi/model.py) は
 
 ```
 P(h = +1 | v) = sigmoid(Λ · v + b)      v_i = (m_i − ρ)/ρ = m_i − 1（ρ = 1）
@@ -157,7 +157,7 @@ h を (−1, 1) の連続値に緩め、ε を `ε_t = max(0.1, 0.75 · e^{−0.
 
 ### 3.4 同時学習（論文 Alg. 1）
 
-1 つの損失（−I_NCE）を critic Θ と粗視化 (Λ, b) の両方について Adam で同時に最小化する（[train_rsmi](rsmi/training.py)）。
+1 つの損失（−I_NCE）を critic Θ と粗視化 (Λ, b) の両方について Adam で同時に最小化する（[train_rsmi](../rsmi/training.py)）。
 
 * Θ の更新：同じ h に対して I の**推定を良くする**（下界を真の値に近づける）
 * (Λ, b) の更新：**I そのものを大きくする**（より情報の多い 1 ビットを選ぶ）
@@ -169,7 +169,7 @@ h を (−1, 1) の連続値に緩め、ε を `ε_t = max(0.1, 0.75 · e^{−0.
 | 名前 | 中身 | 性質 |
 |---|---|---|
 | `I_soft` | 学習中の I_NCE（連続 h、学習データ）の指数移動平均の終盤値。論文 Fig. 12b の値はこの方式に近い | critic が学習データを暗記すると**真の I を超えうる**（下界でなくなる） |
-| `I_hard` | 学習済み (Λ, b) を固定し、h = ±1 で**新しい critic を学習し直し**、検証データで最良の時点を選んで、**テストデータ**で測る（[evaluate_fixed_filter](rsmi/experiment_chipping.py)） | 下界の性質が保たれる。critic が十分に学習できなければ真の I より小さく出る |
+| `I_hard` | 学習済み (Λ, b) を固定し、h = ±1 で**新しい critic を学習し直し**、検証データで最良の時点を選んで、**テストデータ**で測る（[evaluate_fixed_filter](../rsmi/experiment_chipping.py)） | 下界の性質が保たれる。critic が十分に学習できなければ真の I より小さく出る |
 
 学習・検証・テストはチェーン単位で分ける。同じチェーンの近い時刻の配位どうしは似ているので、配位単位で分けると情報が漏れるためである。
 したがって **真の I は I_hard 以上**で、I_soft はその上限の目安にもならない（§5.2 で実際に確かめる）。
@@ -187,7 +187,7 @@ RSMI-NE は確率的な最適化なので、初期値によって結果がばら
 
 §4.1 で見るように、w=0 では E が知りうるのは Σ_V だけで、**h = Σ_V m そのもの**が I(H:E) = I(V:E) を達成する。
 二値の h は Σ_V を閾値で 1 ビットに切るので、どう選んでも I(V:E) より小さくなる（DEFAULT で 0.195 に対し 0.115）。
-そこで h を非負整数 k ∈ {0, …, M}（M の既定は総質量 L、`--h-max` で変更）にする順序付きカテゴリカルを用意した（[CoarseGrainer](rsmi/model.py) の `n_levels`）：
+そこで h を非負整数 k ∈ {0, …, M}（M の既定は総質量 L、`--h-max` で変更）にする順序付きカテゴリカルを用意した（[CoarseGrainer](../rsmi/model.py) の `n_levels`）：
 
 ```
 P(h = k | v) ∝ exp(k·(Λ·v) + b·k − κk²/2)
@@ -199,7 +199,7 @@ P(h = k | v) ∝ exp(k·(Λ·v) + b·k − κk²/2)
 * 学習では Gumbel-softmax（二値の Gumbel-sigmoid の多値版。論文の付録 B で説明されている形そのもの）で one-hot を緩和し、
   h = Σ_k k·y_k を critic に渡す。温度スケジュールは二値と同じ。評価では整数 k をサンプルする。
 * 符号の対称性は h → M − h（Λ → −Λ、b → κM − b。`align_ordinal`）。
-* `ordinal_form="free"`（[rsmi/config.py](rsmi/config.py)）にすると、二次形をやめて β_k を M+1 個の自由なパラメータにする。DEFAULT の w=0・1.0 では二次形と同程度の I_hard だった。
+* `ordinal_form="free"`（[rsmi/config.py](../rsmi/config.py)）にすると、二次形をやめて β_k を M+1 個の自由なパラメータにする。DEFAULT の w=0・1.0 では二次形と同程度の I_hard だった。
 * 図・CSV では、閾値 b の代わりに **corr(h, Σm)** = テストデータ上の corr(E[h|v], Σ_V m) を表示する（`h_corr` 列。二値でも記録）。
 
 結果は §5.8。
@@ -408,10 +408,10 @@ w=0.05 の I_hard を、ほぼ同じ状況である w=0 の厳密値（1 ビッ�
 ### 5.8 整数の h（§3.7）：DEFAULT での二値との比較
 
 ```bash
-../.venv/bin/python 003_2_run_rsmi_in_chipping.py --h-type integer --outdir 003_out/rsmi_default_integer   # 約 40 分
+../../.venv/bin/python 003_2_run_rsmi_in_chipping.py --h-type integer --outdir out/rsmi_default_integer   # 約 40 分
 ```
 
-（二値の DEFAULT の MC キャッシュ `003_out/rsmi_default/cache/` を `003_out/rsmi_default_integer/cache/` にコピーしておくと、サンプリングを省ける。）
+（二値の DEFAULT の MC キャッシュ `out/rsmi_default/cache/` を `out/rsmi_default_integer/cache/` にコピーしておくと、サンプリングを省ける。）
 L=256、seed 0、各 w で学習 5 本。I_hard（5 本の最大）を §5.2 の二値と並べる：
 
 | w | 0 | 0.05 | 0.1 | 0.15 | 0.2 | 0.3 | **0.33** | 0.4 | 0.5 | 0.8 | 1.0 |
@@ -455,8 +455,7 @@ L=256、seed 0、各 w で学習 5 本。I_hard（5 本の最大）を §5.2 の
 * **`uniformity=1.00` は「全成分が同符号」の意味**。重みの大きさのそろい具合は `fig_filters.png` の棒の高さや CSV の `cv` 列で見る。
 * **閾値 b も結果の一部**。フィルタの形だけを比べると、相による違い（§5.3）を見落とす。
 * **キャッシュ**：MC 配位は `<outdir>/cache/` に保存され、設定が同じなら再利用される。模型や設定を変えたのに古い配位が使われていると疑わしいときは `--no-cache`。
-* スクリプト冒頭の docstring の実行例は旧ファイル名（`003_run_chipping_aggregation.py`）のままである。本書のコマンドは現在のファイル名を使っている。
-* CLI には `--L` が無い。L を変えるにはアブレーション A6（L を 0.5 倍・1 倍・2 倍）を使うか、[rsmi/config.py](rsmi/config.py) のプリセットを編集する。
+* CLI には `--L` が無い。L を変えるにはアブレーション A6（L を 0.5 倍・1 倍・2 倍）を使うか、[rsmi/config.py](../rsmi/config.py) のプリセットを編集する。
 
 ---
 
@@ -464,17 +463,17 @@ L=256、seed 0、各 w で学習 5 本。I_hard（5 本の最大）を §5.2 の
 
 | 原理 | コード |
 |---|---|
-| V・B・E の幾何（§3.1） | `Geometry1D`, `extract_v_e_pairs_1d`（[rsmi/dataset.py](rsmi/dataset.py)） |
-| 入力前処理 v = (m − ρ)/ρ、E の標準化 | `transform_inputs`, `FeatureStandardizer`（[rsmi/dataset.py](rsmi/dataset.py)）、`step2_make_dataset` |
-| 粗視化 P(h=+1\|v) = sigmoid(Λ·v + b)（§3.3） | `CoarseGrainer`（[rsmi/model.py](rsmi/model.py)） |
-| 整数の h：P(h=k\|v) ∝ exp(k·Λ·v + b·k − κk²/2)（§3.7） | `CoarseGrainer(n_levels=...)`, `ordinal_bias_init`, `align_ordinal`（[rsmi/model.py](rsmi/model.py)）、`h_mass_correlation` |
-| Gumbel-sigmoid と温度スケジュール Eq. B9 | `CoarseGrainer.sample_relaxed`, `gumbel_temperature_paper`（[rsmi/training.py](rsmi/training.py)） |
-| 分離型 critic f = u(h)·w(e)（Eq. 11） | `SeparableCritic`（[rsmi/model.py](rsmi/model.py)） |
-| InfoNCE（Eq. 10, 16）（§3.2） | `infonce_loss`（[rsmi/training.py](rsmi/training.py)） |
+| V・B・E の幾何（§3.1） | `Geometry1D`, `extract_v_e_pairs_1d`（[rsmi/dataset.py](../rsmi/dataset.py)） |
+| 入力前処理 v = (m − ρ)/ρ、E の標準化 | `transform_inputs`, `FeatureStandardizer`（[rsmi/dataset.py](../rsmi/dataset.py)）、`step2_make_dataset` |
+| 粗視化 P(h=+1\|v) = sigmoid(Λ·v + b)（§3.3） | `CoarseGrainer`（[rsmi/model.py](../rsmi/model.py)） |
+| 整数の h：P(h=k\|v) ∝ exp(k·Λ·v + b·k − κk²/2)（§3.7） | `CoarseGrainer(n_levels=...)`, `ordinal_bias_init`, `align_ordinal`（[rsmi/model.py](../rsmi/model.py)）、`h_mass_correlation` |
+| Gumbel-sigmoid と温度スケジュール Eq. B9 | `CoarseGrainer.sample_relaxed`, `gumbel_temperature_paper`（[rsmi/training.py](../rsmi/training.py)） |
+| 分離型 critic f = u(h)·w(e)（Eq. 11） | `SeparableCritic`（[rsmi/model.py](../rsmi/model.py)） |
+| InfoNCE（Eq. 10, 16）（§3.2） | `infonce_loss`（[rsmi/training.py](../rsmi/training.py)） |
 | 同時学習と収束判定（Alg. 1, Eq. B10–B11）（§3.4） | `train_rsmi`, `train_filter` |
 | I_soft と I_hard（§3.5） | `train_filter`（EMA の終盤平均）, `evaluate_fixed_filter`, `evaluate_infonce` |
-| h → −h の対称性の除去 | `align_sign`（[rsmi/model.py](rsmi/model.py)） |
+| h → −h の対称性の除去 | `align_sign`（[rsmi/model.py](../rsmi/model.py)） |
 | シード間の最大値（§3.6） | `WResult.best`, `WResult.row` |
-| 凝縮体の上限（§4.2） | `condensate_mi_bound`（[rsmi/experiment_chipping.py](rsmi/experiment_chipping.py)） |
+| 凝縮体の上限（§4.2） | `condensate_mi_bound`（[rsmi/experiment_chipping.py](../rsmi/experiment_chipping.py)） |
 | 対照フィルタ（§5.5） | `make_control_filters`, `step4_compare_controls` |
 | アブレーション A1–A7（§5.7） | `ablation_variants`, `run_ablation` |

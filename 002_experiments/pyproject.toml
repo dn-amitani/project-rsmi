@@ -1,0 +1,14 @@
+# 共通パッケージ rsmi/ を編集可能インストールし、ex0*/ 以下のスクリプトやテストを
+# どのディレクトリから実行しても `import rsmi` できるようにする。
+# 依存パッケージ自体はリポジトリ直下の requirements.txt で管理する。
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rsmi"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+[tool.setuptools]
+packages = ["rsmi"]

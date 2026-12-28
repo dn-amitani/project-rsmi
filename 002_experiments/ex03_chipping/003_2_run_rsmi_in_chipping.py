@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 RSMI-NE による非平衡「チッピング・凝集模型」の相転移検出
-（Gökmen+ 2021, Sec. IV / Fig. 12 の再現。設計書: 003_code_design.md）
+（Gökmen+ 2021, Sec. IV / Fig. 12 の再現。設計書: 003_0_code_design.md）
 
   STEP 1  非平衡定常状態のサンプリング（ランダム逐次更新 MC、numba 推奨）+ 定常性チェック
   STEP 2  リング上の (V, B, E) の切り出し（E = 系の残り全部）+ 入力前処理
@@ -9,11 +9,11 @@ RSMI-NE による非平衡「チッピング・凝集模型」の相転移検出
           I_soft（学習中の EMA）と I_hard（(Λ,b) 固定・新規 critic・テストデータ）を記録
   STEP 4  対照フィルタ（質量平均・decimation・交互符号・ランダム）との比較、アブレーション A1–A6
 
-実行例（002_experiments/ で実行）:
-    python 003_run_chipping_aggregation.py --quick            # 動作確認（数分）
-    python 003_run_chipping_aggregation.py                    # DEFAULT（CPU で 1〜2 時間程度）
-    python 003_run_chipping_aggregation.py --preset paper     # 論文規模（数時間）
-    python 003_run_chipping_aggregation.py --ablation A1,A5   # アブレーション指定
+実行例（ex03_chipping/ で実行。--outdir の既定はこのファイルと同じディレクトリの out/）:
+    python 003_2_run_rsmi_in_chipping.py --quick --outdir out/rsmi_quick   # 動作確認（数分）
+    python 003_2_run_rsmi_in_chipping.py --outdir out/rsmi_default         # DEFAULT（CPU で 1〜2 時間程度）
+    python 003_2_run_rsmi_in_chipping.py --preset paper                    # 論文規模（数時間）
+    python 003_2_run_rsmi_in_chipping.py --ablation A1,A5                  # アブレーション指定
 """
 
 import argparse
@@ -79,7 +79,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="RSMI-NE on the 1D chipping-aggregation model")
     parser.add_argument("--quick", action="store_true", help="--preset quick と同じ")
     parser.add_argument("--preset", choices=list(CHIPPING_PRESETS), default="default")
-    parser.add_argument("--outdir", default="003_out")
+    parser.add_argument("--outdir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "out"))
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", choices=["cpu", "cuda"], default=None,
                         help="既定: cuda があれば cuda、なければ cpu")
@@ -200,7 +200,7 @@ def main() -> None:
     if not_relaxed:
         print(f"  WARNING: stationarity checks failed for w = {not_relaxed} "
               "(see logs; increase n_burn_in)")
-    print(f"\nDone in {time.time() - start:.0f}s. Outputs saved in ./{args.outdir}/")
+    print(f"\nDone in {time.time() - start:.0f}s. Outputs saved in {args.outdir}/")
     print(HOW_TO_READ)
     if args.show:
         plt.show()

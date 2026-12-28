@@ -1,11 +1,11 @@
 # 解説書：チッピング・凝集模型のダイナミクスを小さく動かして楽しむ
 
 対象コード：
-* [003_visualize_chipping_dynamics.py](003_visualize_chipping_dynamics.py)：ダイナミクスの可視化（V1〜V5）
-* [003_check_chipping_physics.py](003_check_chipping_physics.py)：物理が正しく動くかを理論値と数値で比べる（P1〜P5）
-* [rsmi/chipping.py](rsmi/chipping.py)：シミュレータ本体（両スクリプトが共通で使う）
+* [003_1_visualize_chipping_dynamics.py](003_1_visualize_chipping_dynamics.py)：ダイナミクスの可視化（V1〜V5）
+* [003_1_check_chipping_physics.py](003_1_check_chipping_physics.py)：物理が正しく動くかを理論値と数値で比べる（P1〜P5）
+* [rsmi/chipping.py](../rsmi/chipping.py)：シミュレータ本体（両スクリプトが共通で使う）
 
-設計の詳細は [003_code_design.md](003_code_design.md) の §1（模型）と §3.5（可視化）を参照。
+設計の詳細は [003_0_code_design.md](003_0_code_design.md) の §1（模型）と §3.5（可視化）を参照。
 本書は「小さな系で 1 分以内に動かし、目と数値の両方で物理を確かめる」ための手引きである。
 
 ---
@@ -13,11 +13,11 @@
 ## 1. 準備
 
 ```bash
-cd 002_experiments
-../.venv/bin/python -c "import numba"   # numba があると 10 倍以上速い（無くても結果は同じ）
+cd 002_experiments/ex03_chipping
+../../.venv/bin/python -c "import numba"   # numba があると 10 倍以上速い（無くても結果は同じ）
 ```
 
-venv に pip が無い場合は `uv pip install --python ../.venv/bin/python numba` で入れる。
+venv に pip が無い場合は `uv pip install --python ../../.venv/bin/python numba` で入れる。
 
 ---
 
@@ -26,7 +26,7 @@ venv に pip が無い場合は `uv pip install --python ../.venv/bin/python num
 ### ステップ 1：物理チェックを走らせる（約 13 秒）
 
 ```bash
-../.venv/bin/python 003_check_chipping_physics.py
+../../.venv/bin/python 003_1_check_chipping_physics.py
 ```
 
 最後に `14/14 checks passed` と出れば、シミュレータは §4 の 5 種類の理論予言をすべて満たしている。
@@ -35,12 +35,12 @@ venv に pip が無い場合は `uv pip install --python ../.venv/bin/python num
 ### ステップ 2：ダイナミクスを見る（約 8 秒）
 
 ```bash
-../.venv/bin/python 003_visualize_chipping_dynamics.py --L 32 --sweeps 2000 --chains 32 \
-    --outdir 003_out/dynamics_small
+../../.venv/bin/python 003_1_visualize_chipping_dynamics.py --L 32 --sweeps 2000 --chains 32 \
+    --outdir out/dynamics_small
 ```
 
 `--quick`（L=64, 3,000 スイープ）より更に小さい設定。w は既定の 0.05 / 1/3 / 1 / 5 の 4 つ
-（流体相・転移点・凝縮相 2 つ）。出力は `003_out/dynamics_small/` に 4 枚の PNG。
+（流体相・転移点・凝縮相 2 つ）。出力は `out/dynamics_small/` に 4 枚の PNG。
 
 | 図 | 何を見るか |
 |----|-----------|
@@ -52,8 +52,8 @@ venv に pip が無い場合は `uv pip install --python ../.venv/bin/python num
 ### ステップ 3：アニメーションで見る（任意、約 40 秒）
 
 ```bash
-../.venv/bin/python 003_visualize_chipping_dynamics.py --L 32 --sweeps 2000 --w 0.05,5 --gif \
-    --outdir 003_out/dynamics_small
+../../.venv/bin/python 003_1_visualize_chipping_dynamics.py --L 32 --sweeps 2000 --w 0.05,5 --gif \
+    --outdir out/dynamics_small
 ```
 
 `anim_w0.05.gif` と `anim_w5.gif` を見比べる。w=5 では大きな柱が左右にふらつき、ぶつかると 1 本になる。
@@ -83,7 +83,7 @@ V3 の計算では毎回 `assert np.all(total == total[0, 0, 0, 0])` でこれ�
 
 ### 3.2 ランダム逐次更新と時間の単位
 
-コードは連続時間の過程を次のように離散化している（[advance](rsmi/chipping.py)）。
+コードは連続時間の過程を次のように離散化している（[advance](../rsmi/chipping.py)）。
 
 ```
 1 試行：サイト i を一様に選ぶ → 確率 w/(1+w) で凝集、1/(1+w) でチッピング → 方向 ±1 を等確率で選ぶ
@@ -196,7 +196,7 @@ w = 1 では質量の 41% が背景に残り、59% が凝縮体に入る（P5 �
 
 最後に率の規約について。文献では「凝集率 1・チッピング率 w'」の規約で ρ_c = √(w'+1) − 1 と書かれることが多い。
 定常状態は率の比（チッピング : 凝集）だけで決まり、すべての率を同じ倍率にしても時計の進み方が変わるだけである。
-本コードの比 1 : w = (1/w) : 1 から w' = 1/w と置けば本コードの式になる（[003_code_design.md](003_code_design.md) §1.2）。
+本コードの比 1 : w = (1/w) : 1 から w' = 1/w と置けば本コードの式になる（[003_0_code_design.md](003_0_code_design.md) §1.2）。
 
 ### 3.5 凝縮体のランダムウォークと合体時間 τ_coal
 
@@ -214,7 +214,7 @@ w = 1 では質量の 41% が背景に残り、59% が凝縮体に入る（P5 �
 τ_coal = (L/2)² / (2w/(1+w)) = (L²/8) · (1+w)/w    スイープ
 ```
 
-これが [coalescence_time](rsmi/chipping.py) の式で、V2・V3 の破線になっている。
+これが [coalescence_time](../rsmi/chipping.py) の式で、V2・V3 の破線になっている。
 L=32 では w=1 で 256、w=5 で 154 スイープ。チッピングによる質量の減少は無視した近似である。
 
 ### 3.6 粗大化 ⟨max m⟩ ∝ t^{1/2}
@@ -222,7 +222,7 @@ L=32 では w=1 で 256、w=5 で 154 スイープ。チッピングによる質
 一様な初期状態からは、まず多数の小さな塊ができ、それらがランダムウォークして合体していく。
 時刻 t までに塊が動ける距離は √t 程度なので、塊どうしの間隔 ℓ(t) ∝ √t、1 個の塊が集めた質量は ρℓ(t) ∝ √t。
 V3 上段の点線がこの t^{1/2} で、w ≥ 1 の青線は τ_coal までこれに沿う。この遅い粗大化のため、
-学習用データでは高 w 側の burn-in を長くとる（[003_code_design.md](003_code_design.md) §3.2–3.3）。
+学習用データでは高 w 側の burn-in を長くとる（[003_0_code_design.md](003_0_code_design.md) §3.2–3.3）。
 
 ### 3.7 空サイト数の収支（定常状態の厳密な恒等式）
 
@@ -241,7 +241,7 @@ p(1) + w (1 − p(0)) = (1 + w) · P(m_i = 0, m_{i+1} > 0)
 
 ---
 
-## 4. 物理チェック（[003_check_chipping_physics.py](003_check_chipping_physics.py)）の読み方
+## 4. 物理チェック（[003_1_check_chipping_physics.py](003_1_check_chipping_physics.py)）の読み方
 
 | ID | 調べる物理 | 比べる理論値 | 判定基準 |
 |---|---|---|---|
@@ -279,7 +279,7 @@ p(1) + w (1 − p(0)) = (1 + w) · P(m_i = 0, m_{i+1} > 0)
 
 ## 5. 注意点
 
-* **合流判定（`merge check`）の数値は揺れやすい**。[merge_time](003_visualize_chipping_dynamics.py) は約 1,000 個の記録時刻の
+* **合流判定（`merge check`）の数値は揺れやすい**。[merge_time](003_1_visualize_chipping_dynamics.py) は約 1,000 個の記録時刻の
   すべてで「差 ≤ 3σ + 0.01」を求めるので、後半に偶然 1 点外れるだけで合流時刻が大きく後ろにずれる。
   L=32 の w=0.05 では、図では約 300 スイープで合流しているのに、R=16 で 266、R=32 で 1,925 スイープと表示された。
   数値だけで判断せず、V3 の図で確かめること。`OK/NG` の判定はプリセットと同じ L（64 または 256）のときだけ表示される。
@@ -294,10 +294,10 @@ p(1) + w (1 − p(0)) = (1 + w) · P(m_i = 0, m_{i+1} > 0)
 
 | 物理 | コード |
 |---|---|
-| 更新規則（§3.1–3.2） | [advance](rsmi/chipping.py)（`_advance_numba` / `_advance_numpy`） |
+| 更新規則（§3.1–3.2） | [advance](../rsmi/chipping.py)（`_advance_numba` / `_advance_numpy`） |
 | 凝集の確率 w/(1+w) | `_aggregation_thresholds`（31 ビット乱数と比べる整数閾値） |
-| 初期状態 uniform / condensate | [make_initial_state](rsmi/chipping.py) |
-| w_c, ρ_c(w)（§3.4） | `w_c`, `rho_c`（[rsmi/chipping.py](rsmi/chipping.py)） |
-| τ_coal（§3.5） | `coalescence_time`（[rsmi/chipping.py](rsmi/chipping.py)） |
-| 質量保存・隣への移動の確認 | `micro_steps` の assert、V3 前の総質量の assert（[003_visualize_chipping_dynamics.py](003_visualize_chipping_dynamics.py)） |
-| 理論値との定量比較（§4） | [003_check_chipping_physics.py](003_check_chipping_physics.py) |
+| 初期状態 uniform / condensate | [make_initial_state](../rsmi/chipping.py) |
+| w_c, ρ_c(w)（§3.4） | `w_c`, `rho_c`（[rsmi/chipping.py](../rsmi/chipping.py)） |
+| τ_coal（§3.5） | `coalescence_time`（[rsmi/chipping.py](../rsmi/chipping.py)） |
+| 質量保存・隣への移動の確認 | `micro_steps` の assert、V3 前の総質量の assert（[003_1_visualize_chipping_dynamics.py](003_1_visualize_chipping_dynamics.py)） |
+| 理論値との定量比較（§4） | [003_1_check_chipping_physics.py](003_1_check_chipping_physics.py) |

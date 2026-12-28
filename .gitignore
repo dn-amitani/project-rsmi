@@ -1,3 +1,5 @@
 __pycache__/
 # 003 の生成物（MC キャッシュ・図・CSV）
-002_experiments/003_out/
+002_experiments/ex03_chipping/out/
+# rsmi の編集可能インストールで生成されるメタデータ
+*.egg-info/

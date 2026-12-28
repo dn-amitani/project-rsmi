@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-チッピング・凝集模型のダイナミクスの可視化（設計書 003_code_design.md §3.5）。RSMI の学習はしない。
+チッピング・凝集模型のダイナミクスの可視化（設計書 003_0_code_design.md §3.5）。RSMI の学習はしない。
 
   V1 kymograph_short.png     初期の約 500 スイープの時空図（毎スイープ記録）
   V2 kymograph_long.png      長時間の時空図（対数間隔で約 1,000 時刻）。凝縮体の合体と τ_coal
@@ -8,11 +8,11 @@
   V4 micro_steps.png         1 試行ごとの状態（chip / aggregate の判定つき）
   V5 anim_w{w}.gif           1 本のチェーンの質量分布のアニメーション（--gif）
 
-実行例（002_experiments/ で実行）:
-    python 003_visualize_chipping_dynamics.py --quick     # L=64, 3,000 スイープ
-    python 003_visualize_chipping_dynamics.py             # L=256, 40,000 スイープ（numba 推奨）
-    python 003_visualize_chipping_dynamics.py --w 0.1,0.4 --gif --show
-キャッシュ（003_out/cache/）には読み書きせず、乱数シードも RSMI 側とは独立。
+実行例（ex03_chipping/ で実行。--outdir の既定はこのファイルと同じディレクトリの out/dynamics/）:
+    python 003_1_visualize_chipping_dynamics.py --quick    # L=64, 3,000 スイープ
+    python 003_1_visualize_chipping_dynamics.py           # L=256, 40,000 スイープ（numba 推奨）
+    python 003_1_visualize_chipping_dynamics.py --w 0.1,0.4 --gif --show
+キャッシュ（out/cache/）には読み書きせず、乱数シードも RSMI 側とは独立。
 """
 
 import argparse
@@ -43,7 +43,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--m-th", type=int, default=None, help="凝縮体とみなす質量の閾値")
     parser.add_argument("--micro-w", type=float, default=1.0, help="V4 の w")
     parser.add_argument("--seed", type=int, default=12345)
-    parser.add_argument("--outdir", default=os.path.join("003_out", "dynamics"))
+    parser.add_argument("--outdir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "out", "dynamics"))
     parser.add_argument("--gif", action="store_true", help="V5 のアニメーションも作る")
     parser.add_argument("--show", action="store_true")
     return parser.parse_args()

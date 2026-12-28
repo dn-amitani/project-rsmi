@@ -12,3 +12,6 @@ pytest
 # 図中の日本語表示用（任意）。Python 3.12 以降では distutils の代わりに setuptools が必要
 japanize-matplotlib
 setuptools
+ 
+# 002_experiments の共通パッケージ rsmi/ を編集可能インストール（リポジトリ直下で実行すること）
+-e ./002_experiments

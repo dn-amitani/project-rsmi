@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 チッピング・凝集模型のシミュレータ（rsmi/chipping.py）が物理的に正しく動くかを、
-小さな系で理論値と定量比較する（解説書 003_dynamics_guide.md §4）。図は作らない。
+小さな系で理論値と定量比較する（解説書 003_1_dynamics_guide.md §4）。図は作らない。
 
   P1 w=0 の定常分布 = 有限 L のゼロレンジ過程の厳密解
   P2 定常状態での空サイト数の収支（厳密な恒等式） p(1) + w(1 − p(0)) = (1+w) P(m_i=0, m_{i+1}>0)
@@ -9,8 +9,8 @@
   P4 距離 L/2 の 2 凝縮体の合体時間 = τ_coal = (L²/8)(1+w)/w
   P5 相転移：⟨max m⟩/L が流体相（w < 1/3）では L とともに減り、凝縮相では 1 − ρ_c(w)/ρ に収束
 
-実行例（002_experiments/ で実行。numba ありで 1 分弱）:
-    python 003_check_chipping_physics.py
+実行例（ex03_chipping/ で実行。numba ありで 1 分弱）:
+    python 003_1_check_chipping_physics.py
 """
 
 import argparse
