@@ -88,6 +88,9 @@ class ChippingSettings:
     temperature_decay_rate: float = 5e-3
     ema_alpha: float = 0.01
     n_h: int = 1
+    h_type: str = "binary"         # "binary"（h = ±1）| "integer"（h ∈ {0..h_max}、順序付きカテゴリカル）
+    h_max: int | None = None       # integer の上限 M（None = 総質量 ρL）
+    ordinal_form: str = "quadratic"  # integer のオフセット β_k："quadratic"（b·k − κk²/2）| "free"
     paper_arch: bool = False
     # --- 対照フィルタ・アブレーション ---
     control_w_grid: tuple[float, ...] = (0.1, 0.33, 1.0)

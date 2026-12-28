@@ -22,7 +22,7 @@ from .chipping import (
 )
 from .config import LOG2, ChippingSettings
 from .dataset import FeatureStandardizer, Geometry1D, extract_v_e_pairs_1d, transform_inputs
-from .model import align_sign
+from .model import CoarseGrainer, align_ordinal, align_sign, ordinal_bias_init
 from .training import TrainingHistory, evaluate_infonce, train_rsmi
 
 
@@ -230,6 +230,56 @@ def _critic_kwargs(settings: ChippingSettings) -> dict | None:
     return dict(embed_dim=8, hidden_h=32, hidden_e=32) if settings.paper_arch else None
 
 
+def is_integer_h(settings: ChippingSettings) -> bool:
+    if settings.h_type not in ("binary", "integer"):
+        raise ValueError(f"unknown h_type: {settings.h_type}")
+    return settings.h_type == "integer"
+
+
+def _h_kwargs(settings: ChippingSettings, n_v: int) -> dict:
+    """h の種類に応じた train_rsmi / CoarseGrainer の引数（binary なら空）。"""
+    if not is_integer_h(settings):
+        return {}
+    if settings.n_h != 1:
+        raise ValueError("h_type='integer' supports only n_h=1")
+    h_max = settings.h_max if settings.h_max is not None else int(round(settings.rho * settings.L))
+    center = settings.rho * n_v  # ⟨Σ_V m⟩
+    # critic への入力 (h − ρL_V)/(ρL_V) は V 内の平均質量の相対ずれ
+    return dict(n_levels=h_max + 1, level_offset=center, level_scale=center,
+                ordinal_form=settings.ordinal_form)
+
+
+def _initial_bias(settings: ChippingSettings, n_v: int, curvature: float = 1.0):
+    """b の初期値。integer では h ≈ ρL_V + (λ·v)/curvature となる二次の β_k（ordinal_bias_init）。"""
+    if not is_integer_h(settings):
+        return 0.0
+    kw = _h_kwargs(settings, n_v)
+    return ordinal_bias_init(kw["n_levels"], kw["level_offset"], curvature, settings.ordinal_form)
+
+
+def _v_to_mass(V: torch.Tensor, settings: ChippingSettings) -> torch.Tensor:
+    if settings.v_transform == "linear":
+        return V * settings.rho + settings.rho
+    return torch.expm1(V)
+
+
+@torch.no_grad()
+def h_mass_correlation(weights, bias, data: Dataset, settings: ChippingSettings) -> float:
+    """テストデータ上の corr(E[h|v], Σ_V m)。h が V 内の総質量をどれだけ追うかの指標。"""
+    coarse_grainer = CoarseGrainer(data.geom.n_v, weights, use_bias=True, init_bias=bias,
+                                   n_h=settings.n_h, **_h_kwargs(settings, data.geom.n_v))
+    V = data.V_test
+    if coarse_grainer.is_ordinal:
+        mean_h = coarse_grainer.expected_level(V)
+    else:
+        logits = coarse_grainer.logits(V)
+        mean_h = 2.0 * torch.sigmoid(logits if logits.ndim == 1 else logits[:, 0]) - 1.0
+    mass = _v_to_mass(V, settings).sum(dim=1)
+    if mean_h.std() == 0 or mass.std() == 0:
+        return float("nan")
+    return float(torch.corrcoef(torch.stack([mean_h, mass]))[0, 1])
+
+
 def _batch_size(settings: ChippingSettings, n: int) -> int:
     return min(settings.batch_size, n)
 
@@ -248,15 +298,16 @@ def train_filter(data: Dataset, settings: ChippingSettings, seed: int,
         temperature_schedule="paper", temperature_start=settings.temperature_start,
         temperature_end=settings.temperature_end,
         temperature_decay_rate=settings.temperature_decay_rate,
-        use_bias=True, init_bias=0.0, init_scale=0.5 / math.sqrt(data.geom.n_v),
+        use_bias=True, init_bias=_initial_bias(settings, data.geom.n_v),
+        init_scale=0.5 / math.sqrt(data.geom.n_v),
         critic_kwargs=_critic_kwargs(settings), ema_alpha=settings.ema_alpha,
         seed=seed, log_every=log_every, device=device, n_h=settings.n_h,
         steps_per_epoch=steps_per_epoch, convergence_tol=settings.convergence_tol,
-        min_steps=anneal_steps + steps_per_epoch,
+        min_steps=anneal_steps + steps_per_epoch, **_h_kwargs(settings, data.geom.n_v),
     )
     weights = coarse_grainer.filter_weights.detach().cpu().numpy().copy()
     bias = coarse_grainer.bias.detach().cpu().numpy().copy()
-    bias = float(bias) if settings.n_h == 1 else bias
+    bias = float(bias) if bias.ndim == 0 else bias
     n_tail = max(1, len(history.i_nce_ema) // 10)
     i_soft = float(np.mean(history.i_nce_ema[-n_tail:]))
     return weights, bias, history, i_soft
@@ -275,6 +326,7 @@ def evaluate_fixed_filter(weights, bias, data: Dataset, settings: ChippingSettin
         lr_critic=settings.lr, critic_kwargs=_critic_kwargs(settings), seed=seed,
         log_every=0, device=device, n_h=settings.n_h,
         validation=(data.V_val, data.E_val), validate_every=settings.validate_every,
+        **_h_kwargs(settings, data.geom.n_v),
     )
     K_test = _batch_size(settings, len(data.V_test))
     return evaluate_infonce(coarse_grainer, critic, data.V_test, data.E_test, K_test)
@@ -302,6 +354,8 @@ class WResult:
     biases: list
     histories: list[TrainingHistory]
     stats: SimulationStats
+    h_type: str = "binary"
+    h_corr: list[float] = field(default_factory=list)  # corr(E[h|v], Σ_V m)（テストデータ）
 
     @property
     def best(self) -> int:
@@ -313,10 +367,14 @@ class WResult:
         i_hard = np.array(self.i_hard)
         sem = float(i_hard.std(ddof=1) / math.sqrt(len(i_hard))) if len(i_hard) > 1 else 0.0
         weights = np.asarray(self.weights[best])
+        # integer では β_k（ベクトル）の 1 成分に意味はないので bias 列は nan
+        bias = float("nan") if self.h_type == "integer" else float(np.ravel(self.biases[best])[0])
         return dict(
             w=self.w, I_soft_max=max(self.i_soft), I_hard_max=float(i_hard.max()),
             I_hard_max_err=self.i_hard_err[best], I_hard_mean=float(i_hard.mean()), I_hard_sem=sem,
-            bias=float(np.ravel(self.biases[best])[0]), uniformity=uniformity, cv=cv,
+            bias=bias, uniformity=uniformity, cv=cv,
+            h_type=self.h_type,
+            h_corr=self.h_corr[best] if self.h_corr else float("nan"),
             p0=self.stats.p0, max_frac=self.stats.max_frac,
             tau_int_sweeps=self.stats.tau_int_sweeps, halves_ok=self.stats.halves_ok,
             merge_ok=self.stats.merge_ok,
@@ -330,23 +388,31 @@ def run_rsmi_at_w(w: float, configs: np.ndarray, stats: SimulationStats,
     """1 つの w で n_seeds 本の独立学習を行い、I_soft・I_hard とフィルタを集める。"""
     n_seeds = settings.n_seeds if n_seeds is None else n_seeds
     data = step2_make_dataset(configs, settings, make_rng(seed, w, 2, settings.L))
-    result = WResult(w, [], [], [], [], [], [], stats)
+    result = WResult(w, [], [], [], [], [], [], stats, h_type=settings.h_type)
+    integer_h = is_integer_h(settings)
     for k in range(n_seeds):
         start = time.time()
         train_seed = seed * 1000 + k
         weights, bias, history, i_soft = train_filter(data, settings, train_seed, device)
-        weights, bias = align_sign(weights, bias)
+        if integer_h:
+            weights, bias = align_ordinal(weights, bias, _h_kwargs(settings, data.geom.n_v)["n_levels"],
+                                          settings.ordinal_form)
+        else:
+            weights, bias = align_sign(weights, bias)
         i_hard, i_err = evaluate_fixed_filter(weights, bias, data, settings, train_seed + 500, device)
+        h_corr = h_mass_correlation(weights, bias, data, settings)
         result.i_soft.append(i_soft)
         result.i_hard.append(i_hard)
         result.i_hard_err.append(i_err)
         result.weights.append(weights)
         result.biases.append(bias)
         result.histories.append(history)
+        result.h_corr.append(h_corr)
         if verbose:
             normalized = np.round(np.ravel(weights) / np.abs(weights).max(), 2)
+            bias_str = "" if integer_h else f"b={np.round(bias, 2)}  "
             print(f"      seed {k}: I_soft={i_soft:.4f}  I_hard={i_hard:.4f}±{i_err:.4f} nats  "
-                  f"b={np.round(bias, 2)}  lambda/max={normalized}  "
+                  f"{bias_str}corr(h,sum m)={h_corr:.3f}  lambda/max={normalized}  "
                   f"steps={len(history.i_nce)}{' (converged)' if history.converged else ''}  "
                   f"({time.time() - start:.0f}s)")
     return result, data
@@ -410,15 +476,23 @@ def _initial_threshold(weights: np.ndarray, V: torch.Tensor) -> float:
 def step4_compare_controls(result: WResult, data: Dataset, settings: ChippingSettings,
                            seed: int, device: str | None = None,
                            verbose: bool = True) -> dict[str, tuple[float, float, float]]:
-    """戻り値 {名前: (I_hard, 誤差, b*)}。学習フィルタは STEP 3 の best seed の値を使う。"""
+    """
+    戻り値 {名前: (I_hard, 誤差, b*)}。学習フィルタは STEP 3 の best seed の値を使う。
+    integer では閾値の代わりに β_k を学習し（初期値は h ≈ Σ_V m となる二次形）、b* は nan。
+    """
     best = result.best
-    out = {"learned (RSMI)": (result.i_hard[best], result.i_hard_err[best],
-                              float(np.ravel(result.biases[best])[0]))}
+    integer_h = is_integer_h(settings)
+    n_v = data.geom.n_v
+    learned_b = float("nan") if integer_h else float(np.ravel(result.biases[best])[0])
+    out = {"learned (RSMI)": (result.i_hard[best], result.i_hard_err[best], learned_b)}
     single = dataclasses.replace(settings, n_h=1)
     K = _batch_size(settings, len(data.V_train))
     steps_per_epoch = max(1, len(data.V_train) // K)
-    for name, weights in make_control_filters(data.geom.n_v, seed).items():
-        b0 = _initial_threshold(weights, data.V_train)
+    for name, weights in make_control_filters(n_v, seed).items():
+        if integer_h:
+            b0 = _initial_bias(settings, n_v, curvature=float(np.abs(weights).mean()))
+        else:
+            b0 = _initial_threshold(weights, data.V_train)
         coarse_grainer, _, _ = train_rsmi(
             data.V_train, data.E_train, settings.max_epochs * steps_per_epoch, K,
             learn_filter=False, init_weights=weights, use_bias=True, init_bias=b0,
@@ -428,16 +502,21 @@ def step4_compare_controls(result: WResult, data: Dataset, settings: ChippingSet
             temperature_decay_rate=settings.temperature_decay_rate,
             critic_kwargs=_critic_kwargs(settings), seed=seed, log_every=0, device=device,
             steps_per_epoch=steps_per_epoch, convergence_tol=settings.convergence_tol,
-            min_steps=4 * steps_per_epoch,
+            min_steps=4 * steps_per_epoch, **_h_kwargs(single, n_v),
         )
-        b_star = float(coarse_grainer.bias.item())
+        if integer_h:
+            b_star = coarse_grainer.bias.detach().cpu().numpy().copy()
+        else:
+            b_star = float(coarse_grainer.bias.item())
         mean, err = evaluate_fixed_filter(weights, b_star, data, single, seed + 500, device)
-        out[name] = (mean, err, b_star)
+        out[name] = (mean, err, float("nan") if integer_h else b_star)
     if verbose:
-        print(f"    controls at w={result.w:.3f} (lambda fixed, threshold b* learned, fresh critic, test data):")
+        learned = "offsets beta" if integer_h else "threshold b*"
+        print(f"    controls at w={result.w:.3f} (lambda fixed, {learned} learned, fresh critic, test data):")
         for name, (mean, err, b) in out.items():
+            b_str = "" if integer_h else f"  b*={b:.2f}"
             print(f"      {name:16s} I_hard = {mean:.4f} ± {err:.4f} nats  "
-                  f"({mean / LOG2:.3f} bits)  b*={b:.2f}")
+                  f"({mean / LOG2:.3f} bits){b_str}")
     return out
 
 
@@ -451,7 +530,11 @@ def ablation_variants(name: str, settings: ChippingSettings) -> dict[str, Chippi
     elif name == "A2":
         variants = {f"L_V={v}": rep(settings, block_size=v) for v in (4, 8, 16, 32, 64)}
     elif name == "A3":
-        variants = {f"|H|={k}": rep(settings, n_h=k) for k in (1, 2)}
+        n_h_values = (1, 2)
+        if is_integer_h(settings):
+            print("    skip |H|=2: h_type='integer' supports only one component")
+            n_h_values = (1,)
+        variants = {f"|H|={k}": rep(settings, n_h=k) for k in n_h_values}
     elif name == "A4":
         variants = {f"V:{v} / E:{e}": rep(settings, v_transform=v, e_transform=e)
                     for v, e in (("linear", "linear"), ("linear", "log1p"), ("log1p", "log1p"))}
@@ -466,6 +549,9 @@ def ablation_variants(name: str, settings: ChippingSettings) -> dict[str, Chippi
             variants[f"L={L}"] = rep(settings, L=L,
                                      n_burn_in_low=int(settings.n_burn_in_low * scale),
                                      n_burn_in_high=int(settings.n_burn_in_high * scale))
+    elif name == "A7":
+        variants = {"h: binary (+-1)": rep(settings, h_type="binary"),
+                    "h: integer (0..M)": rep(settings, h_type="integer", n_h=1)}
     else:
         raise ValueError(f"unknown ablation: {name}")
 

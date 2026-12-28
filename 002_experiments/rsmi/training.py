@@ -105,6 +105,10 @@ def train_rsmi(
     min_steps: int = 0,
     validation: tuple[torch.Tensor, torch.Tensor] | None = None,
     validate_every: int = 0,
+    n_levels: int | None = None,
+    level_offset: float = 0.0,
+    level_scale: float = 1.0,
+    ordinal_form: str = "quadratic",
 ) -> tuple[CoarseGrainer, SeparableCritic, TrainingHistory]:
     """
     I_NCE をフィルタ Λ と critic θ の両方について Adam で最大化する。
@@ -136,6 +140,10 @@ def train_rsmi(
                             (V_val, E_val) を渡すと validate_every ステップごとに検証データで
                             I_NCE（離散 h）を測り、最大だった時点の重み（Λ, b, critic）を復元して返す
                             （critic の過学習＝訓練データの暗記に対する早期打ち切り）
+      n_levels, level_offset, level_scale, ordinal_form
+                            n_levels を与えると h を非負整数 {0..n_levels−1} にする（順序付きカテゴリカル、
+                            CoarseGrainer 参照）。b の代わりにオフセット β_k のパラメータ（init_bias で初期値、
+                            ordinal_bias_init 参照）を学習する
     V・E は前処理（スケーリング・標準化など）済みのテンソルを渡すこと。
     """
     if temperature_schedule not in ("anneal", "paper"):
@@ -149,7 +157,9 @@ def train_rsmi(
     batch_generator = torch.Generator().manual_seed(seed)
 
     coarse_grainer = CoarseGrainer(V.shape[1], init_weights, init_scale=init_scale,
-                                   use_bias=use_bias, init_bias=init_bias, n_h=n_h)
+                                   use_bias=use_bias, init_bias=init_bias, n_h=n_h,
+                                   n_levels=n_levels, level_offset=level_offset,
+                                   level_scale=level_scale, ordinal_form=ordinal_form)
     coarse_grainer.filter_weights.requires_grad_(learn_filter)
     trainable_filter_params = []
     if learn_filter:
@@ -214,12 +224,13 @@ def train_rsmi(
         weights_history.append(current_weights)
         if coarse_grainer.bias is not None:
             bias_value = coarse_grainer.bias.detach().cpu().numpy().copy()
-            bias_history.append(float(bias_value) if n_h == 1 else bias_value)
+            bias_history.append(float(bias_value) if bias_value.ndim == 0 else bias_value)
 
         if log_every and (step + 1) % log_every == 0:
             recent_mean = np.mean(i_nce_history[-log_every:])
             weights_str = np.array2string(current_weights, precision=2, suppress_small=True)
-            bias_str = f"  b={np.round(bias_history[-1], 3)}" if bias_history else ""
+            bias_str = f"  b={np.round(bias_history[-1], 3)}" \
+                if bias_history and np.size(bias_history[-1]) <= 8 else ""
             elapsed = time.time() - start_time
             print(f"    step {step + 1:5d}  I_NCE≈{recent_mean:.4f} nats  "
                   f"tau={temperature:.3f}  lambda={weights_str}{bias_str}  ({elapsed:.0f}s)")

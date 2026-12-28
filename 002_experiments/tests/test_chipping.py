@@ -6,6 +6,7 @@ import torch
 
 from rsmi.chipping import HAVE_NUMBA, advance, make_initial_state, run_trajectory, simulate_chipping
 from rsmi.dataset import Geometry1D, extract_v_e_pairs_1d
+from rsmi.model import CoarseGrainer, align_ordinal, ordinal_bias_init
 from rsmi.training import evaluate_infonce, train_rsmi
 
 
@@ -65,6 +66,38 @@ def test_infonce_is_zero_for_independent_e():
                                validation=val, validate_every=25)
     mean, _ = evaluate_infonce(cg, critic, V[n_train + n_val:], E[n_train + n_val:], 200)
     assert abs(mean) < 0.02
+
+
+@pytest.mark.parametrize("form", ["quadratic", "free"])
+def test_ordinal_h_with_uniform_filter_is_total_mass(form):
+    # λ = κ·1 と二次のオフセットなら h は平均 Σm・幅 1/√κ の離散ガウス → κ が大きいと h = Σm
+    L_V, M, kappa = 4, 30, 50.0
+    masses = torch.tensor([[0, 0, 0, 0], [1, 1, 1, 1], [3, 0, 2, 1], [9, 0, 0, 12]],
+                          dtype=torch.float32)
+    cg = CoarseGrainer(L_V, kappa * np.ones(L_V), n_levels=M + 1, level_offset=L_V, level_scale=2.0,
+                       init_bias=ordinal_bias_init(M + 1, L_V, kappa, form), ordinal_form=form)
+    v = masses - 1.0  # (m − ρ)/ρ
+    expected = (masses.sum(1) - L_V) / 2.0
+    assert torch.equal(cg.sample_hard(v)[:, 0], expected)
+    assert torch.allclose(cg.sample_relaxed(v, 0.1)[:, 0], expected, atol=1e-3)
+    assert torch.allclose(cg.expected_level(v), masses.sum(1), atol=1e-3)
+    # 総質量が上限 M を超える（v = 9 → m = 10、Σm = 40 > M = 30）と h は M に張り付く
+    assert cg.expected_level(torch.full((1, L_V), 9.0)).item() == pytest.approx(M, abs=1e-3)
+
+
+@pytest.mark.parametrize("form", ["quadratic", "free"])
+def test_align_ordinal_mirrors_distribution(form):
+    torch.manual_seed(0)
+    n_levels, weights = 7, -np.array([0.5, 0.3, 0.8])
+    bias = (np.array([1.3, np.log(0.4)]) if form == "quadratic"
+            else np.random.default_rng(0).normal(size=n_levels))
+    aligned_w, aligned_b = align_ordinal(weights, bias, n_levels, form)
+    assert aligned_w.sum() > 0
+    v = torch.randn(5, 3)
+    probs = [torch.softmax(CoarseGrainer(3, w, init_bias=b, n_levels=n_levels,
+                                         ordinal_form=form).logits(v), dim=1)
+             for w, b in ((weights, bias), (aligned_w, aligned_b))]
+    assert torch.allclose(probs[1], probs[0].flip(1), atol=1e-5)
 
 
 def test_single_attempt_update_rule_and_trajectory_conservation():

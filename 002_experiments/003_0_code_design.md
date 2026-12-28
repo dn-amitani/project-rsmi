@@ -107,9 +107,10 @@ Ref. 44 系の文献は「凝集率 1・チッピング率 w」の規約で臨�
 | 9 | 出力 k 次元の粗視化（A3） | `CoarseGrainer(n_h=1)`, `train_rsmi(n_h=1)` | 済 |
 | 10 | エポック単位の収束判定 Eq.(B10, B11) | `train_rsmi(steps_per_epoch, convergence_tol, convergence_alpha=0.5, min_steps)` | 済 |
 | 11 | 検証データによる critic の早期打ち切り（§5.3） | `train_rsmi(validation=(V_val, E_val), validate_every)`（最良時点の重みを復元） | 済 |
+| 12 | 非負整数の粗視化変数 h（§5.4、A7） | `CoarseGrainer(n_levels=None, level_offset, level_scale, ordinal_form="quadratic"\|"free")`, `train_rsmi(n_levels=..., ...)`, `model.ordinal_bias_init`, `model.align_ordinal` | 済 |
 
 * **回帰確認（rsmi/ を変更するたびに必須）**：`002_experiments/` で
-  `python 002_run_2d_ising_sampling.py --outdir /tmp/002_check` を実行し、図 6 枚が [002_out/](002_out/) と**ピクセル単位で一致**すること、ログ（I_NCE・λ・結合定数）が経過秒数以外一致することを確認する（002 は CPU・シード固定で決定論的。拡張 1〜7 の実装後に一致を確認済み）。
+  `python 002_run_2d_ising_sampling.py --outdir /tmp/002_check` を実行し、図 6 枚が [002_out/](002_out/) と**ピクセル単位で一致**すること、ログ（I_NCE・λ・結合定数）が経過秒数以外一致することを確認する（002 は CPU・シード固定で決定論的。拡張 1〜7 と 12 の実装後に一致を確認済み）。
 
 ---
 
@@ -262,7 +263,7 @@ e ∈ R^{n_e} ──[MLP_e: n_e→128→128→16, ReLU]──┐
 h ──────────[MLP_h: 1→32→32→16, ReLU]────────┴─> F_ij = u(h_i)·w(e_j)   (K×K 点数行列)
 I_NCE = log K − CrossEntropy(F, diag)
 ```
-* **H は 1 成分の二値**（|H|=1）。根拠：Fig. 12b の最大値 ≈0.58 nats < log 2 = 0.693 nats で、1 ビットに収まる。|H|=2 は感度解析（A3）で確認。
+* **H は 1 成分の二値**（|H|=1）。根拠：Fig. 12b の最大値 ≈0.58 nats < log 2 = 0.693 nats で、1 ビットに収まる。|H|=2 は感度解析（A3）で確認。非負整数の h（`--h-type integer`）は §5.4、A7 で比較する。
 * critic の埋め込み次元・隠れ層は論文（32 ユニット×2, 埋め込み 8）より大きめの既存設定を既定とする（論文も「結果はアーキテクチャに鈍感」と記述）。`--paper-arch` で論文値に切替（`train_rsmi(critic_kwargs=dict(embed_dim=8, hidden_h=32, hidden_e=32))`）。
 
 ### 5.2 学習（論文 Alg. 1 / Table I, II に準拠）
@@ -284,6 +285,24 @@ I_NCE = log K − CrossEntropy(F, diag)
    * critic（n_e=232 入力の MLP）は数百ステップで訓練データを暗記し、テスト I_NCE が大きく負になる。そこで検証チェーンの I_NCE を `validate_every`（既定 25）ステップごとに測り、**最大時点の critic を採用**する（`train_rsmi(validation=..., validate_every=...)`）。テストデータは選択に使わない。
 
 Fig. 12b には (2) の「n_seeds 中の最大値」を主系列、(1) を補助線として両方重ねて表示し、訓練時推定とテスト評価の差も可視化する。
+
+### 5.4 非負整数の粗視化変数（`--h-type integer`、論文外の拡張）
+論文の chipping 節（Sec. IV）は H の成分数・種類を記載していない。手法としては H の値の集合は調整してよく（Sec. III.D.2「{±1}, {|0⟩,|1⟩,|2⟩}, etc.」）、
+離散化しなくても同じフィルタが得られるとも述べている（Sec. III.D.1）。w=0 では p(v,e) が (Σ_V, Σ_E) だけに依存するので
+**h = Σ_V m は十分統計量**で I(H:E) = I(V:E) を達成する（1 ビットでは閾値で量子化した分だけ必ず下がる）。そこで h ∈ {0, …, M} の順序付きカテゴリカルを追加した:
+```
+P(h = k | v) ∝ exp(k·(Λ·v) + β_k)，  β_k = b·k − κk²/2   （ordinal_form="quadratic"、既定）
+          ⇔ μ = (Λ·v + b)/κ を中心とする幅 1/√κ の離散ガウス（単峰・μ について単調）
+学習：Gumbel-softmax（同じ ε スケジュール）で one-hot y を緩和し h = Σ_k k·y_k、評価：Gumbel-max で整数 k をサンプル
+critic 入力：(h − ρL_V)/(ρL_V)
+```
+* フィルタは 1 本のまま（h の分布は Λ·v だけを通して v に依存）。`self.bias = [b, log κ]`。`ordinal_form="free"` では β_k を M+1 個の自由パラメータにする（二次形とほぼ同じ結果）。
+* M の既定は総質量 ρL（凝縮体が丸ごと V に入っても飽和しない）。`--h-max` で変更可。
+* 初期値：β は h ≈ ρL_V + Λ·v となる二次形（κ=1）。対照フィルタは κ = mean|Λ| として h ≈ Σ_V m から始める。
+* 対称性 h → M − h は (Λ, b, κ) → (−Λ, κM − b, κ)（`align_ordinal`）。
+* 解釈用に CSV に `h_corr` = corr(E[h|v], Σ_V m)（テストデータ）を記録する（二値でも計算）。integer では `bias` 列は nan。
+* 制約：n_h=1 のみ（A3 の |H|=2 は integer では省略）。学習サンプルが少ない Quick では、h が多値なぶん critic の暗記が Λ の向きの学習を上回り、符号の混ざった Λ が残りやすい。
+* 結果（DEFAULT）：I_hard は全 w で二値の約 2 倍（0.07〜0.12 nats）。w ≤ 0.15 では Λ が一様で corr(h, Σm)=0.99。w ≳ 0.3 では Λ に負成分が混ざり、一様フィルタの対照より低い（[解説書](003_2_rsmi_guide.md) §5.8）。
 
 ---
 
@@ -325,6 +344,7 @@ save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard
 | A4 | 入力前処理 linear / log1p | 結論が前処理に依存しないこと |
 | A5 | **E = 残り全部 vs. 有限幅シェル（env_width=16）** | §8 の保存則寄与の切り分け |
 | A6 | L ∈ {128, 256, 512} | 有限サイズ効果、ピーク位置 w*(L) → 1/3 への収束 |
+| A7 | h ∈ {±1}（二値）vs. h ∈ {0..M}（非負整数、§5.4） | 1 ビットへの量子化で失う情報の大きさ。w=0 では整数 h = Σ_V m が I(V:E) に届く |
 
 ---
 
@@ -352,6 +372,7 @@ save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard
 3. **窓の切り出し**：V・B・E が互いに素で、和集合が全サイト（env_width=None の場合）、周期境界を跨いでも正しい
 4. **InfoNCE の健全性**：E を V と独立にシャッフルしたデータで I_NCE ≈ 0（|I| < 0.02）
 5. **1 試行の更新規則**：`advance(n_attempts=1)` の前後で、変化するのは隣り合う 2 サイトだけであり、その変化は (−1, +1)（chip）か (−m_i, +m_i)（aggregate）のどちらかである。あわせて、`run_trajectory` の全記録時刻で質量が保存されていることを確認する
+6. **整数の h（§5.4）**：一様な Λ = κ·1 と二次のオフセット（κ 大）で h = Σ_V m（上限 M で飽和）になること、`align_ordinal` の反転で P(h=k) が P(h=M−k) に移ること（quadratic・free の両方）
 
 ---
 
@@ -363,7 +384,7 @@ save CSV: 003_out/rsmi_vs_w.csv  (w, I_soft_max, I_hard_max, I_hard_mean, I_hard
 | `fig12b_rsmi_vs_w.png` | 最大 RSMI vs w（誤差棒・w_c=1/3 の縦線）。論文 Fig. 12b 相当 |
 | `fig_filters.png` | 各 w の学習済み Λ（棒グラフ）と uniformity |
 | `fig_training.png` | 代表的な w（0.1, 1/3, 1.0）の I_NCE 学習曲線（生値 + EMA）と ε スケジュール |
-| `fig_ablation_*.png` | A1–A6 の結果 |
+| `fig_ablation_*.png` | A1–A7 の結果 |
 | `fig_observables.png` | ⟨max m⟩/L, p(0), C(r) の w 依存（物理側の参照） |
 | `rsmi_vs_w.csv` | 数値結果一式 |
 | `dynamics/*.png`, `dynamics/*.gif` | ダイナミクスの可視化 V1〜V5（§3.5）。`003_visualize_chipping_dynamics.py` で生成 |
@@ -407,7 +428,7 @@ python 003_run_chipping_aggregation.py --ablation A1,A5   # アブレーショ�
 |------|--------|------|
 | L_V | 8（A2 で 4〜64 を走査） | 未記載。強凝縮相の厳密上限 `I(V:E)` が `L_V/L` で決まるため（§8.2）、A2 で `{4, 8, 16, 32, 64}` の依存性を確認 |
 | E の範囲 | 系の残り全部 | Sec. II.A の定義「E forms the remainder of the system」および w=0 での保存則由来値（`≈0.11〜0.13 nats`）と論文値 `0.138 nats` の定量的一致（§8.1） |
-| H の成分数・種類 | 1 成分の二値 | Fig. 12b の値 < log 2 |
+| H の成分数・種類 | 1 成分の二値（`--h-type integer` で非負整数 0..M、§5.4） | Fig. 12b の値 < log 2。論文 Sec. IV に記載なし（Table I は Ising・dimer のみ） |
 | 粗視化のバイアス | あり（`use_bias=True`、対照フィルタは `learn_bias=True`） | 非負の質量に対し任意の二値化閾値（特に凝縮相の大質量側閾値）を表現するため |
 | 入力前処理 | V: 平均引き線形 `(m−ρ)/ρ`, E: 線形 `(m−ρ)/ρ` + 標準化（log1p は A4） | V の線形解釈を保ち、`init_bias=0` での初期飽和を防ぐため。E は保存則の信号（Σ_E）を保つため線形にする（§4.3 の検証結果） |
 | 移動方向 | 左右どちらか一方を等確率 | 質量保存 |

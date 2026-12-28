@@ -89,8 +89,9 @@ def plot_filters(results: list[WResult], outdir: str) -> str:
         uniformity, _ = filter_uniformity(weights)
         ax.bar(np.arange(len(weights)), weights, color="C0")
         ax.axhline(0, color="k", lw=0.5)
-        bias = float(np.ravel(r.biases[best])[0])
-        ax.set_title(f"w={r.w:.2f}  unif={uniformity:.2f}\nb={bias:.2f}  I={r.i_hard[best]:.3f}",
+        bias_str = (f"corr(h,sum m)={r.h_corr[best]:.2f}" if r.h_type == "integer"
+                    else f"b={float(np.ravel(r.biases[best])[0]):.2f}")
+        ax.set_title(f"w={r.w:.2f}  unif={uniformity:.2f}\n{bias_str}  I={r.i_hard[best]:.3f}",
                      fontsize=8)
         ax.set_xlabel("site in V", fontsize=8)
     fig.suptitle("Learned filters Lambda (best seed): uniform => coarse-graining = mass average")
@@ -106,7 +107,7 @@ def plot_training(results: list[WResult], outdir: str, targets=(0.1, W_C, 1.0)) 
         ax.plot(history.i_nce, color="C0", alpha=0.25, lw=0.5, label="I_NCE (raw)")
         ax.plot(history.i_nce_ema, color="C0", label="I_NCE (EMA)")
         ax.axhline(LOG2, ls="--", color="gray", lw=1, label="log 2")
-        ax.set_ylim(-0.1, LOG2 + 0.1)
+        ax.set_ylim(-0.1, max(LOG2, float(np.nanmax(history.i_nce_ema))) + 0.1)
         ax.set_xlabel("step")
         ax.set_ylabel("nats")
         ax.set_title(f"w={r.w:.2f} (best seed, {len(history.i_nce)} steps)")
@@ -160,7 +161,7 @@ def plot_controls(controls: dict[float, dict[str, tuple[float, float, float]]], 
     ax.set_xticklabels(names, rotation=20)
     ax.axhline(LOG2, ls="--", color="gray", lw=1, label="log 2")
     ax.set_ylabel("I_hard(H:E) [nats]")
-    ax.set_title("Learned filter vs. control filters (threshold b* learned for each)")
+    ax.set_title("Learned filter vs. control filters (threshold b* / offsets beta learned for each)")
     ax.legend(fontsize=8)
     return save_figure(fig, outdir, "fig_filter_comparison.png")
 

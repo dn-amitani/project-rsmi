@@ -53,6 +53,7 @@ ABLATION_DESCRIPTIONS = {
     "A4": "input transforms",
     "A5": "E = rest of system vs finite shell",
     "A6": "system size L",
+    "A7": "coarse-grained variable h: binary vs non-negative integer",
 }
 
 HOW_TO_READ = """
@@ -85,11 +86,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--w-grid", default=None, help="例: 0,0.1,0.33,1")
     parser.add_argument("--n-seeds", type=int, default=None)
     parser.add_argument("--no-cache", action="store_true", help="MC 配位のキャッシュを使わない")
-    parser.add_argument("--ablation", default=None, help="例: A1,A5（A1〜A6）")
+    parser.add_argument("--ablation", default=None, help="例: A1,A5（A1〜A7）")
     parser.add_argument("--skip-controls", action="store_true", help="対照フィルタ比較を省略")
     parser.add_argument("--paper-arch", action="store_true", help="critic を論文の構造にする")
     parser.add_argument("--v-transform", choices=["linear", "log1p"], default=None)
     parser.add_argument("--e-transform", choices=["linear", "log1p"], default=None)
+    parser.add_argument("--h-type", choices=["binary", "integer"], default=None,
+                        help="粗視化変数 h：binary（±1、既定）| integer（0..h_max の非負整数）")
+    parser.add_argument("--h-max", type=int, default=None,
+                        help="--h-type integer の上限 M（既定：総質量 ρL）")
     parser.add_argument("--show", action="store_true", help="図を画面に表示する")
     return parser.parse_args()
 
@@ -108,6 +113,10 @@ def main() -> None:
         overrides["v_transform"] = args.v_transform
     if args.e_transform:
         overrides["e_transform"] = args.e_transform
+    if args.h_type:
+        overrides["h_type"] = args.h_type
+    if args.h_max is not None:
+        overrides["h_max"] = args.h_max
     settings = dataclasses.replace(settings, **overrides)
 
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -126,6 +135,9 @@ def main() -> None:
           f"L_V={settings.block_size}, L_B={settings.buffer_width}, "
           f"E={'rest of system' if settings.env_width is None else f'shell {settings.env_width}'} "
           f"(n_e={n_e if settings.env_width is None else 2 * settings.env_width})")
+    h_str = "binary (+-1)" if settings.h_type == "binary" else \
+        f"integer (0..{settings.h_max if settings.h_max is not None else round(settings.rho * settings.L)})"
+    print(f"  coarse-grained variable h = {h_str}")
     print(f"  w grid = {list(settings.w_grid)},  seeds/w = {settings.n_seeds},  device = {device},  "
           f"MC backend = {'numba' if HAVE_NUMBA else 'numpy (slow! pip install numba)'}")
     print(f"  single-condensate bound I(V:E) = "
