@@ -28,6 +28,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from rsmi.nasch import simulate
+from nasch_stationarity import branch_check
 from rsmi.nasch_coupling import (RunSums, bootstrap, decay_length, interval, null_max, ridge,
                                  shuffle_within_time)
 
@@ -43,24 +44,6 @@ def role(rho: float) -> str:
     if any(np.isclose(rho, c) for c in CANDIDATES):
         return "candidate"
     return "jammed" if rho > max(CANDIDATES) else "other"
-
-
-def branch_check(tr, burn: int) -> dict:
-    """初期条件（jam / homog）間で測定区間の流量が一致するか、前半と後半で流量がずれていないか。"""
-    J = tr.flow[:, burn:].mean(1)
-    out = {}
-    if len(set(tr.init)) == 2:
-        a, b = J[tr.init == "jam"], J[tr.init == "homog"]
-        diff = a.mean() - b.mean()
-        se = np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b))
-        out.update(flow_jam=a.mean(), flow_homog=b.mean(), branch_diff=diff, branch_se=se,
-                   branch_ok=bool(abs(diff) <= 3 * se + 1e-12))
-    half = tr.flow.shape[1] - burn
-    first, second = tr.flow[:, burn:burn + half // 2].mean(1), tr.flow[:, burn + half // 2:].mean(1)
-    d = second - first
-    se = d.std(ddof=1) / np.sqrt(len(d))
-    out.update(drift=d.mean(), drift_se=se, drift_ok=bool(abs(d.mean()) <= 3 * se + 1e-12))
-    return out
 
 
 def run_density(rho, args, rng_sim, rng_ana):
