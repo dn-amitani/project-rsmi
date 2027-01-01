@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from nasch_stationarity import branch_check
+from nasch_stationarity import branch_check, split_runs
 from rsmi.nasch import simulate
 from rsmi.training import gumbel_temperature
 
@@ -24,15 +24,6 @@ SIDES = ("both", "back", "front")
 K = 4
 UPDATES = 400
 BURN, STEPS = 10000, 4096
-
-
-def split_runs(inits, branch_ok, rng):
-    ids = np.arange(len(inits))
-    pools = {}
-    for kind in ("jam", "homog") if branch_ok else ("jam",):
-        train, val, test, ref = np.split(rng.permutation(ids[inits == kind]), [16, 20, 28])
-        pools[kind] = dict(train=train, val=val, test=test, ref=ref)
-    return pools
 
 
 def windows(v, runs, t, i, tau, b):

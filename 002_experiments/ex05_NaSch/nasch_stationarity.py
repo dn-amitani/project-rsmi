@@ -1,6 +1,15 @@
-"""P1・P2 共通の流量による定常性判定。"""
+"""車列実験で共通の定常性判定とラン分割。"""
 
 import numpy as np
+
+
+def split_runs(inits, branch_ok, rng):
+    ids = np.arange(len(inits))
+    pools = {}
+    for kind in ("jam", "homog") if branch_ok else ("jam",):
+        train, val, test, ref = np.split(rng.permutation(ids[inits == kind]), [16, 20, 28])
+        pools[kind] = dict(train=train, val=val, test=test, ref=ref)
+    return pools
 
 
 def branch_check(tr, burn: int) -> dict:
