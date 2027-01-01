@@ -77,7 +77,7 @@ def reduce_tree(x, layers):
 def fit(train, val, width, children, direct, seed, updates):
     torch.manual_seed(seed)
     enc = Encoder(width, direct)
-    weight = nn.Parameter(torch.zeros(6, 18))
+    weight = nn.Parameter(torch.zeros(6, 6 * train[1].shape[-1]))
     opt = torch.optim.Adam([*enc.parameters(), weight], lr=0.025)
     best = -math.inf
     def score(x, y, temp):
