@@ -1,4 +1,4 @@
-"""NaSch / VDR リングのシミュレータ（ex05_NaSch/about_NaSch_model.md §2）。
+"""NaSch / VDR リングのシミュレータ（ex05_NaSch/01_spec_report/010r_nasch_system.md §2）。
 
 独立な R 本のランを (R, N) 配列でまとめて並列更新する。車 i の前車は i+1（周期）。
 追い越しがないので、この添字が車列順と車両 ID を兼ねる。位置は巻き戻さない

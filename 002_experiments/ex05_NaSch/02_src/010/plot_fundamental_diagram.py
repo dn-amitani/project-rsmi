@@ -1,13 +1,13 @@
-"""NaSch / VDR の基本図 J(ρ) と時空図を描く（about_NaSch_model.md の図を作る。RSMI は使わない）。
+"""実験 010：NaSch / VDR の基本図 J(ρ) と時空図を描く。
 
-    ../../.venv/bin/python 005_0_plot_fundamental_diagram.py            # 約 4 分
-    ../../.venv/bin/python 005_0_plot_fundamental_diagram.py --L 400    # 速い確認用
+--plot-only では出力先の数値データから図だけを再生成する。
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+from pathlib import Path
 
 import matplotlib
 
@@ -105,21 +105,28 @@ def plot_fundamental(rhos, flows, outdir):
     print(f"saved {path}  (VDR jam-branch slope c = {slope:.3f})")
 
 
-def plot_spacetime(L, rng, outdir, burn, steps=200, width=300):
+def measure_spacetime(L, rng, burn, steps=200, width=300):
     cases = [  # (タイトル, rho, p, p0, 初期条件)
         ("VDR rho=0.07 (free flow)", 0.07, 0.1, 0.5, "jam"),
         ("VDR rho=0.13 (phase separated)", 0.13, 0.1, 0.5, "jam"),
         ("VDR rho=0.30 (jammed)", 0.30, 0.1, 0.5, "jam"),
         ("NaSch p=0.1 rho=0.20", 0.20, 0.1, 0.1, "jam"),
     ]
-    fig, axes = plt.subplots(1, len(cases), figsize=(16, 5), sharey=True)
-    cmap = matplotlib.colormaps["viridis"].with_extremes(under="white")
-    for ax, (title, rho, p, p0, init) in zip(axes, cases):
+    windows = []
+    for _, rho, p, p0, init in cases:
         st = spacetime(L, int(round(rho * L)), p, p0, init, rng, burn, steps)
         # 渋滞はリング上の 1 か所に集まるので、止まった車が最も多い位置を窓の右寄りに置く
         stopped = np.convolve(np.tile((st == 0).sum(axis=0), 2), np.ones(width // 3), "same")[L:2 * L]
         st = np.roll(st, 2 * width // 3 - int(np.argmax(stopped)), axis=1)
-        im = ax.imshow(st[:, :width], origin="upper", aspect="auto", cmap=cmap,
+        windows.append(st[:, :width])
+    return [case[0] for case in cases], np.stack(windows)
+
+
+def plot_spacetime(titles, windows, outdir):
+    fig, axes = plt.subplots(1, len(titles), figsize=(16, 5), sharey=True)
+    cmap = matplotlib.colormaps["viridis"].with_extremes(under="white")
+    for ax, title, window in zip(axes, titles, windows):
+        im = ax.imshow(window, origin="upper", aspect="auto", cmap=cmap,
                        vmin=0, vmax=V_MAX, interpolation="nearest")
         ax.set_title(title, fontsize=10)
         ax.set_xlabel("position x [cell]  (cars move right)")
@@ -132,25 +139,31 @@ def plot_spacetime(L, rng, outdir, burn, steps=200, width=300):
 
 
 def main():
-    here = os.path.dirname(os.path.abspath(__file__))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--L", type=int, default=1000)
     parser.add_argument("--burn", type=int, default=3000)
     parser.add_argument("--steps", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--outdir", default=os.path.join(here, "figs"))
+    parser.add_argument("--outdir", type=Path, default=Path(__file__).resolve().parents[2] / "03_out" / "010")
+    parser.add_argument("--plot-only", action="store_true", help="保存済みの 010_data.npz から再描画")
     args = parser.parse_args()
     os.makedirs(args.outdir, exist_ok=True)
-    rng = np.random.default_rng(args.seed)
-
-    rhos = np.r_[np.arange(0.02, 0.3, 0.01), np.arange(0.3, 1.0, 0.05)]
-    flows = {}
-    for label, p, p0, init, *_ in MODELS:
-        flows[label] = [mean_flow(args.L, int(round(r * args.L)), p, p0, init, rng,
-                                  args.burn, args.steps) for r in rhos]
-        print(f"{label}: done", flush=True)
-    plot_fundamental(rhos, flows, args.outdir)
-    plot_spacetime(args.L, rng, args.outdir, args.burn)
+    archive = args.outdir / "010_data.npz"
+    if not args.plot_only:
+        rng = np.random.default_rng(args.seed)
+        rhos = np.r_[np.arange(0.02, 0.3, 0.01), np.arange(0.3, 1.0, 0.05)]
+        flows = []
+        for label, p, p0, init, *_ in MODELS:
+            flows.append([mean_flow(args.L, int(round(r * args.L)), p, p0, init, rng,
+                                    args.burn, args.steps) for r in rhos])
+            print(f"{label}: done", flush=True)
+        titles, windows = measure_spacetime(args.L, rng, args.burn)
+        np.savez_compressed(archive, rhos=rhos, flows=flows, labels=[m[0] for m in MODELS],
+                            titles=titles, windows=windows, L=args.L, burn=args.burn,
+                            steps=args.steps, seed=args.seed, v_max=V_MAX)
+    with np.load(archive) as data:
+        plot_fundamental(data["rhos"], dict(zip(data["labels"], data["flows"])), args.outdir)
+        plot_spacetime(data["titles"], data["windows"], args.outdir)
 
 
 if __name__ == "__main__":
